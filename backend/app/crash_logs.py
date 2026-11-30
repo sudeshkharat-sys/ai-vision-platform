@@ -127,6 +127,52 @@ def enable_crash_logging(log_dir: Path, name: str) -> None:
     sys.excepthook = on_main_error
     threading.excepthook = on_thread_error
 
+    log_how_process_ends(crash_file)
+
+
+# Windows console events: tells us WHY the process was stopped
+_CONSOLE_EVENTS = {
+    0: "Ctrl+C pressed (or sent by a reload / script)",
+    1: "Ctrl+Break pressed",
+    2: "console window/tab was CLOSED",
+    5: "Windows user LOGOFF",
+    6: "Windows SHUTDOWN / restart",
+}
+_keep_handler = []  # keep a reference so Python does not delete the handler
+
+
+def log_how_process_ends(crash_file) -> None:
+    """Write one line when the process ends, saying how it ended.
+
+    No line at all after a stop = the process was killed from outside
+    (taskkill /F, Task Manager, security software) or its terminal crashed.
+    """
+    import atexit
+
+    def write(text):
+        try:
+            crash_file.write(f"[{_now()}] {text}\n")
+            crash_file.flush()
+        except Exception:
+            pass
+
+    atexit.register(write, "process EXIT (normal Python exit)")
+
+    if sys.platform != "win32":
+        return
+    try:
+        HANDLER = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_ulong)
+
+        def on_console_event(event):
+            write(f"process STOP signal: {_CONSOLE_EVENTS.get(event, f'console event {event}')}")
+            return 0  # 0 = let Windows continue as normal (we only log)
+
+        handler = HANDLER(on_console_event)
+        _keep_handler.append(handler)
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(handler, True)
+    except Exception as e:
+        write(f"could not watch console events: {e}")
+
 
 # ---------------------------------------------------------------------------
 # Resource readings
