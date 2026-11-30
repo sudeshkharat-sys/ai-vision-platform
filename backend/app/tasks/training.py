@@ -886,7 +886,7 @@ def train_seed_model(
     # gave "Windows fatal exception: access violation" and the worker died mid-training.
     _default_workers = 0 if sys.platform == "win32" else min(2, os.cpu_count() or 1)
     _workers = int(os.environ.get("TRAIN_WORKERS", _default_workers))
-    _cache = os.environ.get("TRAIN_CACHE") or "disk"   # disk, not RAM (RAM cache ran out of memory)
+    _cache = os.environ.get("TRAIN_CACHE") or False   # no cache: RAM cache ran out of memory, disk cache filled the disk
     if _cache in ("0", "false", "False", "none"):
         _cache = False
     # (older note) cache=True so
@@ -900,7 +900,7 @@ def train_seed_model(
         epochs=total_epochs,
         imgsz=imgsz,
         batch=_batch,
-        cache=_cache,        # RAM when workers=0, disk cache with workers (no per-worker RAM copies)
+        cache=_cache,        # no cache by default (set TRAIN_CACHE=disk or ram to turn on)
         amp=True,            # FP16 mixed precision — halves VRAM per tensor, faster tensor cores
         device=_train_device(),  # CUDA 0 when available, else CPU
         lr0=settings.seed_learning_rate,
@@ -1109,7 +1109,7 @@ def train_main_model(
         epochs=total_epochs,
         imgsz=imgsz,
         batch=_batch,
-        cache="disk",        # disk cache: RAM cache used up Windows commit memory and crashed training
+        cache=False,         # no cache: RAM cache ran out of memory, disk cache filled the disk
         amp=True,            # FP16 mixed precision — halves VRAM per tensor, faster tensor cores
         device=_train_device(),  # CUDA 0 when available, else CPU
         lr0=lr0,
@@ -1313,7 +1313,7 @@ def train_seg_model(
         epochs=total_epochs,
         imgsz=imgsz,
         batch=_batch,
-        cache="disk",        # disk cache: RAM cache used up Windows commit memory and crashed training
+        cache=False,         # no cache: RAM cache ran out of memory, disk cache filled the disk
         amp=True,
         device=_train_device(),
         lr0=settings.seed_learning_rate,
