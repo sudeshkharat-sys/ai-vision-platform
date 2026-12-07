@@ -139,7 +139,8 @@ echo      Final output     : %PYI_DIST%\AIVision\aivision.exe
 python -m PyInstaller launcher.spec --noconfirm ^
     --workpath "%PYI_WORK%" ^
     --distpath "%PYI_DIST%"
-if errorlevel 1 ( echo [ERROR] PyInstaller failed. & exit /b 1 )
+if %errorlevel% neq 0 ( echo [ERROR] PyInstaller failed with code %errorlevel%. & exit /b 1 )
+if not exist "%PYI_DIST%\AIVision\aivision.exe" ( echo [ERROR] PyInstaller finished but %PYI_DIST%\AIVision\aivision.exe was not created. & exit /b 1 )
 
 :: --------------------------------------------------------------------------
 :: Done

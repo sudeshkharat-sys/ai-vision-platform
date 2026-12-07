@@ -92,6 +92,13 @@ from PyInstaller.utils.hooks import collect_data_files
 hiddenimports += collect_submodules("matplotlib")
 datas += collect_data_files("matplotlib")
 
+def _not_test_module(name):
+    """Skip the test code that big packages (scipy, sklearn, torch...) ship
+    inside themselves. It is never needed at runtime, and analysing it made
+    the build very slow and crash (e.g. scipy.linalg.tests.test_fblas)."""
+    return not any(part in ("tests", "test") for part in name.split("."))
+
+
 for pkg in [
     "uvicorn", "fastapi", "starlette",
     "sqlalchemy", "asyncpg", "psycopg2",
@@ -107,7 +114,7 @@ for pkg in [
     "sklearn",
 ]:
     try:
-        d, b, h = collect_all(pkg)
+        d, b, h = collect_all(pkg, filter_submodules=_not_test_module)
         datas    += d
         binaries += b
         hiddenimports += h
