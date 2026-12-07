@@ -1237,50 +1237,39 @@ Do you want to proceed?`;
     // ── Dataset export/import — portable images+annotations zip, so a
     // labeled dataset (including segment masks) can move into a different
     // project (e.g. one built around SAM) without redrawing anything. ──
-    const exportAbortRef = useRef(null);
-    const handleStopExport = () => { exportAbortRef.current?.abort(); };
+    const exportJobRef = useRef(null);
+    const handleStopExport = async () => {
+        const job = exportJobRef.current;
+        if (job) { job.stopped = true; axios.post(`${API_URL}/images/export-cancel/${job.id}`).catch(() => {}); }
+    };
     const handleExportDataset = async () => {
-        const ctrl = new AbortController();
-        exportAbortRef.current = ctrl;
+        const job = { id: null, stopped: false };
+        exportJobRef.current = job;
         setExportingDataset(true);
-        setExportProgress('Requesting…');
+        setExportProgress('Starting…');
         try {
-            const res = await axios.get(`${API_URL}/images/export/${project.id}`, {
-                responseType: 'blob',
-                signal: ctrl.signal,
-                onDownloadProgress: (evt) => {
-                    // Content-Length usually isn't set on a streamed zip, so evt.total
-                    // is 0 — show bytes received so far instead of a % that can't be computed.
-                    const mb = (evt.loaded / (1024 * 1024)).toFixed(1);
-                    setExportProgress(evt.total
-                        ? `${Math.round((evt.loaded / evt.total) * 100)}%`
-                        : `${mb} MB…`);
-                },
-            });
-            const url = window.URL.createObjectURL(new Blob([res.data]));
+            // 1) the server builds the zip in the background
+            const start = await axios.post(`${API_URL}/images/export-start/${project.id}`);
+            job.id = start.data.job_id;
+            // 2) wait until it is ready, showing progress
+            while (true) {
+                await new Promise(r => setTimeout(r, 1000));
+                if (job.stopped) { showStatus('Download stopped'); return; }
+                const st = (await axios.get(`${API_URL}/images/export-status/${job.id}`)).data;
+                if (st.state === 'error') { setError(`Dataset export failed: ${st.error}`); return; }
+                if (st.state === 'cancelled') { showStatus('Download stopped'); return; }
+                if (st.state === 'ready') break;
+                setExportProgress(`zipping ${st.done}/${st.total}`);
+            }
+            // 3) the browser downloads the finished file directly (not held in memory)
             const a = document.createElement('a');
-            a.href = url;
-            a.download = `${project.name.replace(/[^A-Za-z0-9]+/g, '_').toLowerCase() || 'project'}_dataset.zip`;
+            a.href = `${API_URL}/images/export-file/${job.id}`;
             document.body.appendChild(a);
             a.click();
             a.remove();
-            window.URL.revokeObjectURL(url);
-            showStatus('✓ Dataset downloaded');
+            showStatus('✓ Dataset ready - your browser is saving it');
         } catch (err) {
-            if (axios.isCancel?.(err) || err.code === 'ERR_CANCELED') { showStatus('Download stopped'); return; }
-            // responseType:'blob' means an error body also arrives as a Blob,
-            // not parsed JSON — err.response.data.detail is always undefined
-            // unless we read the Blob's text ourselves.
-            let detail = 'Failed to export dataset.';
-            if (err.response?.data instanceof Blob) {
-                try {
-                    const text = await err.response.data.text();
-                    detail = JSON.parse(text)?.detail || detail;
-                } catch { /* not JSON — keep generic message */ }
-            } else if (err.response?.data?.detail) {
-                detail = err.response.data.detail;
-            }
-            setError(detail);
+            setError(err.response?.data?.detail || 'Failed to export dataset.');
         } finally {
             setExportingDataset(false);
             setExportProgress(null);

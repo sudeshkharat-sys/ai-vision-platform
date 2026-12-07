@@ -826,6 +826,144 @@ async def export_dataset(
     )
 
 
+# ── Dataset export, background version (used by the app) ─────────────
+# The zip is built in a background thread inside the data folder (next to the
+# exe, where there is plenty of disk - NOT the system TEMP). The browser then
+# downloads the finished file directly, so a big dataset is never held in
+# browser memory.
+_EXPORT_JOBS = {}   # job_id -> dict(state, done, total, path, error, user_id, name, cancel)
+
+
+def _export_dir():
+    folder = settings.upload_dir.parent / "tmp_export"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _clean_old_exports():
+    """Delete zips left behind by old/crashed exports (older than 1 hour)."""
+    import time
+    for f in _export_dir().glob("*.zip"):
+        try:
+            if time.time() - f.stat().st_mtime > 3600:
+                f.unlink()
+        except OSError:
+            pass
+
+
+@router.post("/export-start/{project_id}")
+async def export_start(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Start building the dataset zip in the background. Returns a job_id."""
+    project = await get_owned_project(project_id, current_user, db)
+    result = await db.execute(select(Image).where(Image.project_id == project_id))
+    images = result.scalars().all()
+    if not images:
+        raise HTTPException(status_code=404, detail="This project has no images to export.")
+
+    ann_result = await db.execute(
+        select(Annotation).where(Annotation.image_id.in_([i.id for i in images])))
+    anns_by_image = {}
+    for ann in ann_result.scalars().all():
+        anns_by_image.setdefault(ann.image_id, []).append({
+            "class_name": ann.class_name, "bbox": ann.bbox,
+            "annotation_type": ann.annotation_type, "points": ann.points,
+            "state": ann.state, "source": ann.source,
+        })
+    manifest = {
+        "project_name": project.name, "project_type": project.project_type,
+        "classes": project.classes or [], "images": [],
+    }
+
+    _clean_old_exports()
+    job_id = uuid.uuid4().hex
+    job = {"state": "running", "done": 0, "total": len(images), "path": None,
+           "error": None, "user_id": current_user.id,
+           "name": f"{_project_slug(project.name)}_dataset.zip", "cancel": False}
+    _EXPORT_JOBS[job_id] = job
+    zip_path = _export_dir() / f"{job_id}.zip"
+
+    def build():
+        try:
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+                for img in images:
+                    if job["cancel"]:
+                        break
+                    candidates = [
+                        settings.upload_dir.parent / img.filepath.lstrip("/"),
+                        settings.upload_dir / img.filepath.replace("/uploads/", "", 1),
+                    ]
+                    src = next((p for p in candidates if p.exists()), None)
+                    job["done"] += 1
+                    if src is None:
+                        continue   # file missing on disk - skip it, keep the rest
+                    arc_name = os.path.basename(img.filepath)
+                    zf.write(src, f"images/{arc_name}")
+                    manifest["images"].append({
+                        "filename": img.filename, "stored_filename": arc_name,
+                        "width": img.width, "height": img.height, "status": img.status,
+                        "annotations": anns_by_image.get(img.id, []),
+                    })
+                if not job["cancel"]:
+                    zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+            if job["cancel"]:
+                zip_path.unlink(missing_ok=True)
+                job["state"] = "cancelled"
+            else:
+                job["path"] = str(zip_path)
+                job["state"] = "ready"
+        except Exception as e:
+            zip_path.unlink(missing_ok=True)
+            job["error"] = f"{type(e).__name__}: {e}"
+            job["state"] = "error"
+
+    threading.Thread(target=build, daemon=True).start()
+    return {"job_id": job_id}
+
+
+def _get_export_job(job_id: str, user_id=None):
+    job = _EXPORT_JOBS.get(job_id)
+    if job is None or (user_id is not None and job["user_id"] != user_id):
+        raise HTTPException(status_code=404, detail="Export not found (start it again).")
+    return job
+
+
+@router.get("/export-status/{job_id}")
+async def export_status(job_id: str, current_user: User = Depends(get_current_user)):
+    job = _get_export_job(job_id, current_user.id)
+    return {"state": job["state"], "done": job["done"], "total": job["total"],
+            "error": job["error"]}
+
+
+@router.post("/export-cancel/{job_id}")
+async def export_cancel(job_id: str, current_user: User = Depends(get_current_user)):
+    _get_export_job(job_id, current_user.id)["cancel"] = True
+    return {"ok": True}
+
+
+@router.get("/export-file/{job_id}")
+async def export_file(job_id: str):
+    """The finished zip. job_id is a random one-time code (so a plain browser
+    download link works without a login header); the file is deleted after sending."""
+    job = _get_export_job(job_id)
+    if job["state"] != "ready" or not job["path"] or not os.path.exists(job["path"]):
+        raise HTTPException(status_code=409, detail="The zip is not ready.")
+    path = job["path"]
+
+    def finish():
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        _EXPORT_JOBS.pop(job_id, None)
+
+    return FileResponse(path, media_type="application/zip", filename=job["name"],
+                        background=BackgroundTask(finish))
+
+
 @router.post("/import/{project_id}")
 async def import_dataset(
     project_id: str,
