@@ -172,19 +172,6 @@ export default function ImageFilterBar({ classes = [], filter, onChange, total, 
                 </>
             )}
             <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                <select style={{ ...field, flex: 1 }} value={filter.sort} onChange={e => set('sort', e.target.value)}>
-                    <option value="upload">Sort: upload order</option>
-                    <option value="date">Sort: upload date</option>
-                    <option value="name">Sort: name</option>
-                    <option value="width">Sort: width</option>
-                    <option value="height">Sort: height</option>
-                    <option value="pixels">Sort: total pixels</option>
-                    <option value="ratio">Sort: wide → tall ratio</option>
-                    <option value="odd">Sort: most odd-shaped box first</option>
-                    <option value="longest">Sort: longest rectangle first</option>
-                    <option value="annAsc">Sort: boxes per image (few → many)</option>
-                    <option value="annDesc">Sort: boxes per image (many → few)</option>
-                </select>
                 {isFilterActive(filter) && (
                     <button style={{ ...field, cursor: 'pointer' }} onClick={() => onChange(DEFAULT_IMAGE_FILTER)}>Reset</button>
                 )}

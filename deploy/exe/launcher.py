@@ -53,9 +53,9 @@ import cuda_check
 CFG_FILE = BASE_DIR / "aivision.cfg"
 
 DEFAULTS = {
-    "postgres_port": "5432",
-    "redis_port": "6379",
-    "api_port": "8000",
+    "postgres_port": "5442",
+    "redis_port": "6389",
+    "api_port": "8005",
     "db_name": "ai_vision",
     "db_user": "aivision",
     "db_password": "aivision_local_pass",
@@ -69,6 +69,17 @@ def load_config() -> configparser.ConfigParser:
     cfg["aivision"] = DEFAULTS
     if CFG_FILE.exists():
         cfg.read(CFG_FILE)
+        # Move ports written by older builds to the new, separate defaults
+        old = {"postgres_port": {"5433", "5432"}, "redis_port": {"6380", "6379"},
+               "api_port": {"8001", "8000"}}
+        changed = False
+        for key, olds in old.items():
+            if cfg["aivision"].get(key) in olds:
+                cfg["aivision"][key] = DEFAULTS[key]
+                changed = True
+        if changed:
+            with open(CFG_FILE, "w") as f:
+                cfg.write(f)
     else:
         with open(CFG_FILE, "w") as f:
             cfg.write(f)
