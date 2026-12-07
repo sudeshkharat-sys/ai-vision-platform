@@ -23,7 +23,7 @@ set is closed.
 """
 from .celery_app import celery_app
 from .training import _fetch_training_data, _group_annotations, _safe_float
-from .tesseract_training import _anns_to_chars, _group_chars_into_lines
+from .tesseract_training import _anns_to_chars, _group_chars_into_lines, drop_ignored_classes
 from .crnn_training import (
     IMG_H, IMG_W, LINE_PAD_W_FRAC, LINE_PAD_H_PX,
     _normalize_line, _augment_line, _estimate_text_angle, _color_aware_gray,
@@ -62,6 +62,24 @@ def _plate_region_bbox(anns, iw, ih, region_names=None):
             x2, y2 = (xc + w / 2) * iw, (yc + h / 2) * ih
             if x2 - x1 >= 4 and y2 - y1 >= 4:
                 return x1, y1, x2, y2
+    return None
+
+
+def _word_inside_region(anns, region, iw, ih, region_names=None):
+    """Whole-word label for a detector region, e.g. region = "fuel cap" box
+    and an annotation named "petrol" (or "diesel") drawn inside it.
+    Returns the word (upper case) or None. Single-character labels are
+    skipped (those are letters, read by the character engines)."""
+    rx1, ry1, rx2, ry2 = region
+    names = region_names or _REGION_CLASS_NAMES
+    for ann in anns:
+        label = str(ann.get("class_name", "")).strip()
+        if len(label) <= 1 or label.lower() in names or not ann.get("bbox"):
+            continue
+        xc, yc, w, h = ann["bbox"]
+        cx, cy = xc * iw, yc * ih
+        if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
+            return label.upper()
     return None
 
 
@@ -139,6 +157,19 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
         ih, iw = img.shape[:2]
         gray_full = _color_aware_gray(img, focus_color=focus_color)
         anns = anns_by_image.get(img_row["id"], [])
+
+        # Detector region + a word label inside it (fuel cap -> PETROL / DIESEL):
+        # train on the crop of the detector region, the same crop used when reading.
+        region_box = _plate_region_bbox(anns, iw, ih, region_names)
+        word = _word_inside_region(anns, region_box, iw, ih, region_names) if region_box else None
+        if word:
+            rx1, ry1, rx2, ry2 = region_box
+            x1, y1 = max(0, int(rx1)), max(0, int(ry1))
+            x2, y2 = min(iw, int(rx2)), min(ih, int(ry2))
+            crops.append((_normalize_line(gray_full[y1:y2, x1:x2]), word, img_row["id"]))
+            if progress and ((idx + 1) % 5 == 0 or idx + 1 == total):
+                progress(idx + 1, total, len(crops))
+            continue
 
         direct = _direct_value_bbox(anns, region_names)
         if direct is not None:
@@ -317,6 +348,7 @@ def train_value_model(
     synthetic_per_class: int = 150,
     focus_color: str = None,
     region_classes: list = None,
+    ignore_classes: list = None,
 ):
     """Train the whole-value classifier and export ocr_value.tflite +
     value_labels.txt. Classes = the distinct line texts actually labeled
@@ -346,7 +378,7 @@ def train_value_model(
         return {"error": "Project not found"}
     if not img_rows:
         return {"error": "No annotated images found"}
-    anns_by_image = _group_annotations(ann_rows)
+    anns_by_image = drop_ignored_classes(_group_annotations(ann_rows), ignore_classes)
 
     def progress(cur, total, n):
         try:
@@ -522,6 +554,9 @@ def train_value_model(
         "epochs_run": len(epoch_hist),
         "low_data_classes": low_data_classes,
         "focus_color": focus_color,
+        # which YOLO classes were the detector region / ignored (used when reading)
+        "region_classes": region_classes,
+        "ignore_classes": ignore_classes,
     }
     (out_dir / "value_meta.json").write_text(json.dumps(meta, indent=2))
 

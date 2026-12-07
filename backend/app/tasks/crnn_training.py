@@ -583,6 +583,7 @@ def train_crnn_model(
     learning_rate: float = 1e-3,
     val_ratio: float = 0.15,
     region_classes: list = None,
+    ignore_classes: list = None,
 ):
     """Train the CRNN line recognizer and export ocr_crnn.tflite + charset."""
     region_names = {str(c).strip().lower() for c in region_classes} if region_classes else None
@@ -607,6 +608,8 @@ def train_crnn_model(
     if not img_rows:
         return {"error": "No annotated images found"}
     anns_by_image = _group_annotations(ann_rows)
+    from .tesseract_training import drop_ignored_classes
+    anns_by_image = drop_ignored_classes(anns_by_image, ignore_classes)
 
     # ── Phase 2: real lines + per-char crops from the boxes ──────
     real_lines = []          # (uint8 image, text)

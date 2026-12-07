@@ -36,6 +36,9 @@ const OcrTrainingPanel = ({ project, onClose }) => {
     // 'crnn' (CTC line recognizer — reads a whole line at once), or 'seg'
     // (segment model's dot masks reconnected into glyphs, read by the cnn model)
     const [engine, setEngine]     = useState('cnn');
+    const [ignoreClasses, setIgnoreClasses] = useState([]);   // classes left out of training
+    // Reading type: 'word' = whole-word classifier (value engine), 'char' = character engines
+    const readingType = engine === 'value' ? 'word' : 'char';
 
     // training settings
     const [epochs, setEpochs]     = useState(50);
@@ -153,6 +156,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                 ? await axios.post(`${API_URL}/ocr/train-value/${project.id}`, {
                     epochs: crnnEpochs,
                     region_classes: regionPayload(regionClasses),
+                    ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
                 : engine === 'crnn'
@@ -160,16 +164,19 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     epochs: crnnEpochs,
                     emnist_lines: useEmnist ? 3000 : 0,
                     region_classes: regionPayload(regionClasses),
+                    ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
                 : engine === 'tesseract'
                 ? await axios.post(`${API_URL}/ocr/train-tesseract/${project.id}`, {
                     max_iterations: maxIterations,
+                    ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                 })
                 : await axios.post(`${API_URL}/ocr/train/${project.id}`, {
                     epochs: fineTune ? Math.min(epochs, 25) : epochs,
                     target_per_class: target,
                     region_classes: regionPayload(regionClasses),
+                    ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     img_size: imgSize,
                     fine_tune: fineTune,
                     focus_classes: fineTune ? focusChars : [],
@@ -318,9 +325,26 @@ const OcrTrainingPanel = ({ project, onClose }) => {
 
                     {/* ── Engine choice ─────────────────────────── */}
                     <div className="ocr-section">
+                        <h3>Reading type</h3>
+                        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                            <button type="button" disabled={running}
+                                className={`ocr-engine-card ${readingType === 'char' ? 'selected' : ''}`}
+                                style={{ cursor: 'pointer', flex: 1 }}
+                                onClick={() => { if (engine === 'value') setEngine('cnn'); setResult(null); setTestResult(null); }}>
+                                <b>Character by character</b>
+                                <p>Reads each letter / digit (number plate, engine plate…).</p>
+                            </button>
+                            <button type="button" disabled={running}
+                                className={`ocr-engine-card ${readingType === 'word' ? 'selected' : ''}`}
+                                style={{ cursor: 'pointer', flex: 1 }}
+                                onClick={() => { setEngine('value'); setResult(null); setTestResult(null); }}>
+                                <b>Whole word</b>
+                                <p>Picks one word for the whole box (fuel cap → petrol / diesel).</p>
+                            </button>
+                        </div>
                         <h3>OCR engine</h3>
                         <div className="ocr-engine-choice">
-                            <label className={`ocr-engine-card ${engine === 'cnn' ? 'selected' : ''}`}>
+                            <label style={readingType === 'word' ? { display: 'none' } : undefined} className={`ocr-engine-card ${engine === 'cnn' ? 'selected' : ''}`}>
                                 <input type="radio" name="ocr-engine" value="cnn"
                                     checked={engine === 'cnn'} disabled={running}
                                     onChange={() => { setEngine('cnn'); setResult(null); setTestResult(null); }} />
@@ -329,7 +353,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <p title="Reads one character at a time from your labeled boxes. Pretrained on EMNIST + synthetic engraved characters. Runs on-device with tflite_flutter.">Reads one character at a time from your labeled boxes.</p>
                                 </div>
                             </label>
-                            <label className={`ocr-engine-card ${engine === 'crnn' ? 'selected' : ''}`}>
+                            <label style={readingType === 'word' ? { display: 'none' } : undefined} className={`ocr-engine-card ${engine === 'crnn' ? 'selected' : ''}`}>
                                 <input type="radio" name="ocr-engine" value="crnn"
                                     checked={engine === 'crnn'} disabled={running}
                                     onChange={() => { setEngine('crnn'); setResult(null); setTestResult(null); }} />
@@ -338,7 +362,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <p title="A real OCR: reads a whole cropped line at once (YOLO gives the text area, this reads it). Knows all 0–9/A–Z out of the box and fine-tunes on your engraved font. Exports to TFLite for Flutter.">Reads a whole cropped line at once; fine-tunes on your font.</p>
                                 </div>
                             </label>
-                            <label className={`ocr-engine-card ${engine === 'value' ? 'selected' : ''}`}>
+                            <label style={readingType === 'char' ? { display: 'none' } : undefined} className={`ocr-engine-card ${engine === 'value' ? 'selected' : ''}`}>
                                 <input type="radio" name="ocr-engine" value="value"
                                     checked={engine === 'value'} disabled={running}
                                     onChange={() => { setEngine('value'); setResult(null); setTestResult(null); }} />
@@ -347,7 +371,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <p title="Not OCR: classifies the whole cropped line directly into one of the values labeled in this project (e.g. 4, 6, 10, 11). No character-by-character reading, so phantom or dropped digits are impossible. The most robust choice when the plate can only say a few known values and labeled photos are scarce.">Picks one of your known values (4, 6, 10…) for the whole line.</p>
                                 </div>
                             </label>
-                            <label className={`ocr-engine-card ${engine === 'tesseract' ? 'selected' : ''}`}>
+                            <label style={readingType === 'word' ? { display: 'none' } : undefined} className={`ocr-engine-card ${engine === 'tesseract' ? 'selected' : ''}`}>
                                 <input type="radio" name="ocr-engine" value="tesseract"
                                     checked={engine === 'tesseract'} disabled={running}
                                     onChange={() => { setEngine('tesseract'); setResult(null); setTestResult(null); }} />
@@ -356,7 +380,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <p title="Starts from Google's pretrained eng model (tessdata_best) and fine-tunes it on your labeled boxes, grouped into text lines (the tesstrain flow). Drop-in file for flutter_tesseract_ocr.">Fine-tunes Google's Tesseract on your labeled lines.</p>
                                 </div>
                             </label>
-                            <label className={`ocr-engine-card ${engine === 'seg' ? 'selected' : ''}`}>
+                            <label style={readingType === 'word' ? { display: 'none' } : undefined} className={`ocr-engine-card ${engine === 'seg' ? 'selected' : ''}`}>
                                 <input type="radio" name="ocr-engine" value="seg"
                                     checked={engine === 'seg'} disabled={running}
                                     onChange={() => { setEngine('seg'); setResult(null); setTestResult(null); }} />
@@ -373,7 +397,8 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                         <h3>Training</h3>
                         {(engine === 'value' || engine === 'crnn' || engine === 'cnn') && (
                             <RegionClassPicker classCounts={stats?.all_class_counts}
-                                selected={regionClasses} onChange={setRegionClasses} />
+                                selected={regionClasses} onChange={setRegionClasses}
+                                ignored={ignoreClasses} onIgnoredChange={setIgnoreClasses} />
                         )}
                         {engine === 'crnn' ? (
                         <>

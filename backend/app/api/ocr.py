@@ -66,6 +66,7 @@ class TrainOcrRequest(BaseModel):
     focus_classes: Optional[List[str]] = None
     use_pretrained: bool = True
     region_classes: Optional[List[str]] = None   # plate/region classes (None = built-in names)
+    ignore_classes: Optional[List[str]] = None   # classes to leave out of training (e.g. "urea cap")
 
 
 @router.post("/train/{project_id}")
@@ -82,7 +83,7 @@ async def start_ocr_training(
         project_id, req.epochs, req.img_size, req.target_per_class,
         req.val_ratio, req.batch_size, req.learning_rate,
         req.fine_tune, req.focus_classes, req.use_pretrained,
-        region_classes=req.region_classes,
+        region_classes=req.region_classes, ignore_classes=req.ignore_classes,
     )
     return {"task_id": task.id, "status": "queued"}
 
@@ -91,6 +92,7 @@ class TrainTesseractRequest(BaseModel):
     max_iterations: int = 800
     val_ratio: float = 0.2
     learning_rate: float = 1e-4
+    ignore_classes: Optional[List[str]] = None
 
 
 @router.post("/train-tesseract/{project_id}")
@@ -109,6 +111,7 @@ async def start_tesseract_training(
     req = body or TrainTesseractRequest()
     task = train_tesseract_model.delay(
         project_id, req.max_iterations, req.val_ratio, req.learning_rate,
+        ignore_classes=req.ignore_classes,
     )
     return {"task_id": task.id, "status": "queued"}
 
@@ -125,6 +128,7 @@ class TrainCrnnRequest(BaseModel):
     learning_rate: float = 1e-3
     val_ratio: float = 0.15
     region_classes: Optional[List[str]] = None
+    ignore_classes: Optional[List[str]] = None
 
 
 @router.post("/train-crnn/{project_id}")
@@ -147,7 +151,7 @@ async def start_crnn_training(
         dotpeen_lines=req.dotpeen_lines, real_augment_copies=req.real_augment_copies,
         hard_image_ids=req.hard_image_ids, batch_size=req.batch_size,
         learning_rate=req.learning_rate, val_ratio=req.val_ratio,
-        region_classes=req.region_classes,
+        region_classes=req.region_classes, ignore_classes=req.ignore_classes,
     )
     return {"task_id": task.id, "status": "queued"}
 
@@ -168,6 +172,7 @@ class TrainValueRequest(BaseModel):
     focus_color: Optional[str] = None
     # Box classes that mark the plate / text region (None = built-in names)
     region_classes: Optional[List[str]] = None
+    ignore_classes: Optional[List[str]] = None
 
 
 @router.post("/train-value/{project_id}")
@@ -192,7 +197,7 @@ async def start_value_training(
         hard_image_ids=req.hard_image_ids, batch_size=req.batch_size,
         learning_rate=req.learning_rate, val_ratio=req.val_ratio,
         synthetic_per_class=req.synthetic_per_class, focus_color=req.focus_color,
-        region_classes=req.region_classes,
+        region_classes=req.region_classes, ignore_classes=req.ignore_classes,
     )
     return {"task_id": task.id, "status": "queued"}
 
@@ -619,7 +624,7 @@ def _yolo_char_boxes(project_id: str, img: np.ndarray, conf: float = 0.25):
     return [(x, y, w, h) for x, y, w, h, _label, _conf in labeled]
 
 
-def _yolo_plate_region(project_id: str, img: np.ndarray, conf: float = 0.25):
+def _yolo_plate_region(project_id: str, img: np.ndarray, conf: float = 0.25, region_names=None):
     """
     Best "plate" region box from the project's trained YOLO model, as
     (x, y, w, h) pixels, or None if no seed model / no "plate" class /
@@ -639,7 +644,8 @@ def _yolo_plate_region(project_id: str, img: np.ndarray, conf: float = 0.25):
         names = r.names
         for b in r.boxes:
             label = str(names.get(int(b.cls[0]), "")).strip().upper()
-            if label != PLATE_CLASS_NAME:
+            wanted = region_names or {PLATE_CLASS_NAME}
+            if label not in wanted:
                 continue
             x1, y1, x2, y2 = (float(v) for v in b.xyxy[0])
             w, h = x2 - x1, y2 - y1
@@ -1514,6 +1520,17 @@ def _load_value_model(project_id: str):
     return model, labels, focus_color
 
 
+def _value_region_names(project_id: str):
+    """Detector classes (e.g. "FUEL CAP") that were chosen when the value
+    model was trained, as an upper-case set. None = use the default PLATE."""
+    meta_path = settings.model_dir / project_id / "ocr_value" / "value_meta.json"
+    try:
+        names = json.loads(meta_path.read_text()).get("region_classes")
+    except Exception:
+        return None
+    return {str(n).strip().upper() for n in names} if names else None
+
+
 def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
     """Read a closed-vocabulary plate by classifying each whole line crop
     into one of the project's labeled values — no character-by-character
@@ -1535,7 +1552,8 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
     model, labels, focus_color = _load_value_model(project_id)
     gray = _color_aware_gray(img, focus_color=focus_color)
 
-    plate_first = _yolo_plate_region(project_id, img)
+    region_names = _value_region_names(project_id)
+    plate_first = _yolo_plate_region(project_id, img, region_names=region_names)
     line_regions = []
     region_source = "full_frame"
     if plate_first:
@@ -1565,7 +1583,7 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
             if x2 - x1 >= 4 and y2 - y1 >= 4:
                 line_regions.append((x1, y1, x2 - x1, y2 - y1))
     if not line_regions:
-        plate = _yolo_plate_region(project_id, img)
+        plate = _yolo_plate_region(project_id, img, region_names=region_names)
         if plate:
             region_source = "yolo_plate"
             line_regions = [plate]

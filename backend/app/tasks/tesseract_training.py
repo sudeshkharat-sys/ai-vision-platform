@@ -95,6 +95,18 @@ def _boxes_to_lines(anns, iw, ih):
     return _group_chars_into_lines(_anns_to_chars(anns, iw, ih))
 
 
+def drop_ignored_classes(anns_by_image, ignore_classes):
+    """Remove annotations of the classes the user chose to ignore
+    (e.g. "urea cap"), so training never sees them."""
+    if not ignore_classes:
+        return anns_by_image
+    ignore = {str(c).strip().lower() for c in ignore_classes}
+    return {
+        image_id: [a for a in anns if str(a.get("class_name", "")).strip().lower() not in ignore]
+        for image_id, anns in anns_by_image.items()
+    }
+
+
 def _anns_to_chars(anns, iw, ih, region_names=None):
     """Annotation dicts -> (label, x1, y1, x2, y2, points_px) tuples in pixels.
 
@@ -252,6 +264,7 @@ def train_tesseract_model(
     max_iterations: int = 800,
     val_ratio: float = 0.2,
     learning_rate: float = 1e-4,
+    ignore_classes: list = None,
 ):
     """
     Fine-tune Google's pretrained eng LSTM on this project's labeled
@@ -285,7 +298,7 @@ def train_tesseract_model(
     if not img_rows:
         return {"error": "No annotated images found"}
 
-    anns_by_image = _group_annotations(ann_rows)
+    anns_by_image = drop_ignored_classes(_group_annotations(ann_rows), ignore_classes)
 
     # ── Phase 2: build ground-truth line images ──────────────────
     work = settings.model_dir / project_id / "ocr_tesseract" / "_train_tmp"

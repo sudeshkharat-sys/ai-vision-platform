@@ -417,6 +417,7 @@ def train_ocr_model(
     focus_classes: list = None,
     use_pretrained: bool = True,
     region_classes: list = None,
+    ignore_classes: list = None,
 ):
     """
     Train the single-character OCR classifier for a project.
@@ -459,6 +460,9 @@ def train_ocr_model(
         return {"error": "No annotated images found"}
 
     anns_by_image = _group_annotations(ann_rows)
+    # Classes the user chose to ignore (e.g. "urea cap") are never trained on
+    from .tesseract_training import drop_ignored_classes
+    anns_by_image = drop_ignored_classes(anns_by_image, ignore_classes)
 
     # ── Phase 2: crop every labeled character ────────────────────
     crops_by_class: dict[str, list] = defaultdict(list)
