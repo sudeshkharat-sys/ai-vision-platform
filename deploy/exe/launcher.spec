@@ -113,6 +113,11 @@ for pkg in [
     "scipy",
     "sklearn",
 ]:
+    # Debug helper: set AIV_SKIP=torch,scipy (comma list) to leave packages out,
+    # to find which one crashes the build. Normal builds leave it unset.
+    if pkg in os.environ.get("AIV_SKIP", "").split(","):
+        print(f"[spec] AIV_SKIP: not collecting {pkg}")
+        continue
     try:
         d, b, h = collect_all(pkg, filter_submodules=_not_test_module)
         datas    += d
