@@ -771,6 +771,37 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     )}
 
                     {/* ── CRNN results / trained model ──────────── */}
+                    {engine === 'value' && (result?.engine === 'value' || modelInfo?.value?.has_model) && (() => {
+                        const vm = result?.engine === 'value' ? result : modelInfo?.value?.meta;
+                        const perClass = vm?.per_class_accuracy || {};
+                        return (
+                            <div className="ocr-section">
+                                <h3>{result?.engine === 'value'
+                                    ? <><Check size={15} className="ocr-ok" /> Whole-word training complete</>
+                                    : 'Trained whole-word model'}</h3>
+                                <p className="ocr-hint">
+                                    Words it can read: <b>{(vm?.classes || []).join(', ') || '—'}</b>
+                                    {vm?.val_accuracy != null && <> · accuracy on held-out photos: <b>{pct(vm.val_accuracy)}</b></>}
+                                </p>
+                                {Object.keys(perClass).length > 0 && (
+                                    <p className="ocr-hint">
+                                        {Object.entries(perClass).map(([w, a]) => `${w}: ${pct(a)}`).join('  ·  ')}
+                                    </p>
+                                )}
+                                <div className="ocr-downloads">
+                                    <button onClick={() => download('value_tflite', 'ocr_value.tflite')}>
+                                        <Download size={14} /> ocr_value.tflite
+                                    </button>
+                                    <button onClick={() => download('value_labels', 'value_labels.txt')}>
+                                        <Download size={14} /> value_labels.txt
+                                    </button>
+                                    <button onClick={() => download('value_meta', 'value_meta.json')}>
+                                        <Download size={14} /> value_meta.json
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                    })()}
                     {engine === 'value' && (
                         <div className="ocr-section">
                             <h3>Value classifier — test</h3>

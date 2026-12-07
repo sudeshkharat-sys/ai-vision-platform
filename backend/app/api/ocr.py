@@ -54,6 +54,13 @@ CRNN_FILES = {
     "crnn_meta": "crnn_meta.json",
 }
 
+# Whole-word (value classifier) artifacts live in <project>/ocr_value/
+VALUE_FILES = {
+    "value_tflite": "ocr_value.tflite",
+    "value_labels": "value_labels.txt",
+    "value_meta": "value_meta.json",
+}
+
 
 class TrainOcrRequest(BaseModel):
     epochs: int = 50
@@ -301,6 +308,32 @@ async def get_ocr_model_status(
         except Exception:
             tess_meta = None
 
+    # Whole-word (value classifier) artifacts
+    value_dir = settings.model_dir / project_id / "ocr_value"
+    value_files = {}
+    for key, name in VALUE_FILES.items():
+        path = value_dir / name
+        if path.exists():
+            stat = path.stat()
+            value_files[key] = {
+                "exists": True,
+                "size_kb": round(stat.st_size / 1024, 1),
+                "modified_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            }
+        else:
+            value_files[key] = {"exists": False}
+    value_meta = None
+    if value_files["value_meta"]["exists"]:
+        try:
+            value_meta = json.loads((value_dir / VALUE_FILES["value_meta"]).read_text())
+        except Exception:
+            value_meta = None
+    value_status = {
+        "has_model": value_files["value_tflite"]["exists"] or (value_dir / "ocr_value.keras").exists(),
+        "files": value_files,
+        "meta": value_meta,
+    }
+
     # CRNN line-recognizer artifacts
     crnn_dir = settings.model_dir / project_id / "ocr_crnn"
     crnn_files = {}
@@ -337,6 +370,7 @@ async def get_ocr_model_status(
             "files": crnn_files,
             "meta": crnn_meta,
         },
+        "value": value_status,
     }
 
 
@@ -358,6 +392,13 @@ async def download_ocr_file(
                                 detail="File not found — train the Tesseract model first")
         return FileResponse(path=str(path), media_type="application/octet-stream",
                             filename=TESS_FILES[file_type])
+    if file_type in VALUE_FILES:
+        path = settings.model_dir / project_id / "ocr_value" / VALUE_FILES[file_type]
+        if not path.exists():
+            raise HTTPException(status_code=404,
+                                detail="File not found — train the whole-word model first")
+        return FileResponse(path=str(path), media_type="application/octet-stream",
+                            filename=VALUE_FILES[file_type])
     if file_type in CRNN_FILES:
         path = settings.model_dir / project_id / "ocr_crnn" / CRNN_FILES[file_type]
         if not path.exists():

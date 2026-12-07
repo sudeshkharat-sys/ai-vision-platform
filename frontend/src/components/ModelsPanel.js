@@ -401,12 +401,74 @@ function OcrRecognizerCard({ crnn, onDownload, downloading }) {
     );
 }
 
+/* Whole-word reader (value classifier): e.g. fuel cap -> PETROL / DIESEL */
+function WholeWordCard({ value, onDownload, downloading }) {
+    const exists = value?.has_model;
+    const meta = value?.meta || {};
+    const tfliteFile = value?.files?.value_tflite;
+    return (
+        <div className={`mp-card mp-ocr-card ${exists ? 'mp-card--trained' : 'mp-card--empty'}`}>
+            <div className="mp-card-bar" style={{ background: 'linear-gradient(135deg, #f59e0b, #ef4444)' }} />
+            <div className="mp-card-header">
+                <div className="mp-card-icon" style={{ background: 'linear-gradient(135deg, #f59e0b, #ef4444)' }}>
+                    <Type size={20} />
+                </div>
+                <div className="mp-card-title-wrap">
+                    <h3 className="mp-card-title">Whole-word Reader</h3>
+                    <p className="mp-card-desc">Picks one word for the whole detector box (e.g. petrol / diesel)</p>
+                </div>
+                <div className={`mp-card-status ${exists ? 'mp-card-status--ok' : 'mp-card-status--none'}`}>
+                    {exists ? <><Check size={14} /> Trained</> : <><Circle size={14} /> Not trained</>}
+                </div>
+            </div>
+            {exists ? (
+                <>
+                    <div className="mp-card-tags">
+                        <span className="mp-tag mp-tag--size">
+                            <HardDrive size={12} /> {tfliteFile?.size_kb != null ? `${tfliteFile.size_kb} KB` : '—'}
+                        </span>
+                        {tfliteFile?.modified_at && (
+                            <span className="mp-tag mp-tag--date">
+                                <Calendar size={12} /> {fmtDate(tfliteFile.modified_at)}
+                            </span>
+                        )}
+                    </div>
+                    <div className="mp-metrics">
+                        <MetricPill label="Accuracy" value={pct(meta.val_accuracy)} color={mapColor(meta.val_accuracy)} />
+                        <MetricPill label="Words" value={meta.classes?.length ?? '—'} color="#94a3b8" />
+                    </div>
+                    <div className="mp-card-actions">
+                        {[['value_tflite', 'ocr_value.tflite', '.tflite'],
+                          ['value_labels', 'value_labels.txt', 'labels.txt'],
+                          ['value_meta', 'value_meta.json', 'meta.json']].map(([key, file, label]) => (
+                            <button key={key} className="mp-btn-download"
+                                onClick={() => onDownload(key, file)} disabled={downloading === key}>
+                                {downloading === key
+                                    ? <><span className="mp-spinner" />Downloading…</>
+                                    : <><Download size={14} /> {label}</>}
+                            </button>
+                        ))}
+                    </div>
+                </>
+            ) : (
+                <div className="mp-card-empty">
+                    <p className="mp-card-empty-text">
+                        No whole-word model yet.<br />
+                        <span>Train it from "Train OCR Model" → Reading type: Whole word.</span>
+                    </p>
+                </div>
+            )}
+        </div>
+    );
+}
+
 /* ─────────────────────────────────────────────────────────────────
    Main Panel
    ───────────────────────────────────────────────────────────────── */
 const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
     const [details, setDetails]     = useState(null);
     const [ocrStatus, setOcrStatus] = useState(null);
+    const [valueStatus, setValueStatus] = useState(null);
     const [loading, setLoading]     = useState(true);
     const [error, setError]         = useState(null);
     const [downloading, setDownloading] = useState(null); // 'seed' | 'main' | 'crnn_tflite' | 'crnn_charset' | 'crnn_meta' | null
@@ -426,6 +488,7 @@ const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
             .then(([detailsRes, ocrRes]) => {
                 setDetails(detailsRes.data);
                 setOcrStatus(ocrRes?.data?.crnn || null);
+                setValueStatus(ocrRes?.data?.value || null);
             })
             .catch(() => setError('Could not load model details.'))
             .finally(() => setLoading(false));
@@ -597,6 +660,11 @@ const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
                             />
                             <OcrRecognizerCard
                                 crnn={ocrStatus}
+                                onDownload={handleDownloadOcrFile}
+                                downloading={downloading}
+                            />
+                            <WholeWordCard
+                                value={valueStatus}
                                 onDownload={handleDownloadOcrFile}
                                 downloading={downloading}
                             />

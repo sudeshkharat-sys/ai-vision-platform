@@ -643,7 +643,14 @@ async def download_model_pack(
     charset_path = crnn_dir / "charset.txt"
     meta_path = crnn_dir / "crnn_meta.json"
 
+    value_dir = project_model_dir / "ocr_value"
+
     entries = []
+    # whole-word (petrol / diesel style) reader
+    if (value_dir / "ocr_value.tflite").exists():
+        entries.append((value_dir / "ocr_value.tflite", f"{slug}_value.tflite"))
+    if (value_dir / "value_labels.txt").exists():
+        entries.append((value_dir / "value_labels.txt", f"{slug}_value_labels.txt"))
     if pt_path is not None:
         entries.append((pt_path, f"{slug}.pt"))
     if tflite_path.exists():
