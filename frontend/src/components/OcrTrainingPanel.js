@@ -424,6 +424,21 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                             </label>
                         </div>
                         </>
+                        ) : engine === 'value' ? (
+                        <div className="ocr-settings">
+                            <label>Epochs
+                                <input type="number" min="5" max="200" value={crnnEpochs}
+                                    disabled={running}
+                                    onChange={e => setCrnnEpochs(+e.target.value || 40)} />
+                            </label>
+                            <p className="ocr-hint" style={{ flexBasis: '100%' }}>
+                                Whole-word reading: the detector box (e.g. CAP) is cropped and
+                                classified as one of the words drawn inside it (e.g. PETROL / DIESEL).
+                                Do <b>not</b> tick those word classes under "Ignore" — ignore only
+                                the classes you never want read (e.g. urea cap).
+                                Exports <b>ocr_value.tflite</b> + <b>value_labels.txt</b>.
+                            </p>
+                        </div>
                         ) : engine === 'tesseract' ? (
                         <div className="ocr-settings">
                             <label>Max iterations
@@ -516,6 +531,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 disabled={chars.length < 2}>
                                 <Play size={15} /> {engine === 'tesseract'
                                     ? 'Fine-tune Tesseract (eng → engraved)'
+                                    : engine === 'value' ? 'Train whole-word model'
                                     : fineTune ? 'Fine-tune model' : 'Train character model'}
                             </button>
                         ) : (
