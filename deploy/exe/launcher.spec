@@ -99,6 +99,31 @@ def _not_test_module(name):
     return not any(part in ("tests", "test") for part in name.split("."))
 
 
+def _celery_filter(name):
+    """celery: skip contrib/django/eventlet/gevent extras and tests (not used here)."""
+    if not _not_test_module(name):
+        return False
+    return not any(x in name for x in (".contrib", "fixups", "concurrency.eventlet", "concurrency.gevent"))
+
+
+_KOMBU_TRANSPORTS_KEPT = {"redis", "virtual", "memory", "filesystem", "base", "pyamqp"}
+
+
+def _kombu_filter(name):
+    """kombu: this app only uses the Redis broker. Skip the other ~20 transports
+    (azure, SQS, etcd, consul, ...) - analysing their optional deps made the build crash."""
+    if not _not_test_module(name):
+        return False
+    parts = name.split(".")
+    if len(parts) >= 3 and parts[1] == "transport" and parts[2] not in _KOMBU_TRANSPORTS_KEPT:
+        return False
+    if name.startswith("kombu.asynchronous.aws"):
+        return False
+    return True
+
+
+_PKG_FILTERS = {"celery": _celery_filter, "kombu": _kombu_filter}
+
 for pkg in [
     "uvicorn", "fastapi", "starlette",
     "sqlalchemy", "asyncpg", "psycopg2",
@@ -119,7 +144,7 @@ for pkg in [
         print(f"[spec] AIV_SKIP: not collecting {pkg}")
         continue
     try:
-        d, b, h = collect_all(pkg, filter_submodules=_not_test_module)
+        d, b, h = collect_all(pkg, filter_submodules=_PKG_FILTERS.get(pkg, _not_test_module))
         datas    += d
         binaries += b
         hiddenimports += h
