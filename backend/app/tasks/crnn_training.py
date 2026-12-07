@@ -114,16 +114,16 @@ def _color_aware_gray(img_bgr: np.ndarray, focus_color: str = None,
     text" right alongside your actual red/blue/whatever digit. Locking
     to the badge's own known color ignores that fringing instead of
     getting confused by it."""
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)          # uint8
     if img_bgr.ndim != 3 or img_bgr.shape[2] != 3:
-        return gray.astype(np.uint8)
+        return gray
 
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    sat = hsv[..., 1].astype(np.float32)
-
-    b, g, r = cv2.split(img_bgr.astype(np.float32))
-    chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
-    colored = sat > 60
+    # Speed: stay in uint8 for the full-size work (a full photo converted to
+    # float32 used ~150 MB and most of the time). The numbers are identical.
+    b, g, r = cv2.split(img_bgr)
+    chroma = cv2.subtract(cv2.max(cv2.max(r, g), b), cv2.min(cv2.min(r, g), b))
+    colored = hsv[..., 1] > 60
 
     if focus_color:
         target = _HUE_BY_COLOR.get(str(focus_color).strip().lower())
@@ -134,11 +134,12 @@ def _color_aware_gray(img_bgr: np.ndarray, focus_color: str = None,
 
     out = gray.copy()
     if colored.any():
-        c_min, c_max = float(chroma[colored].min()), float(chroma[colored].max())
+        chroma_c = chroma[colored].astype(np.float32)          # only the colored pixels
+        c_min, c_max = float(chroma_c.min()), float(chroma_c.max())
         if c_max > c_min:
-            stretched = (chroma - c_min) / (c_max - c_min) * 255.0
-            out[colored] = np.clip(stretched[colored], 0, 255)
-    return out.astype(np.uint8)
+            stretched = (chroma_c - c_min) / (c_max - c_min) * 255.0
+            out[colored] = np.clip(stretched, 0, 255).astype(np.uint8)
+    return out
 
 
 def _normalize_line(gray: np.ndarray) -> np.ndarray:
