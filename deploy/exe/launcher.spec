@@ -31,10 +31,19 @@ SCRIPTS   = REPO_ROOT / "scripts"
 _stdlib_dir = sysconfig.get_path("stdlib")
 _platstdlib_dir = sysconfig.get_path("platstdlib")
 datas = []
+# NOTE: in a Conda env the stdlib dir (Lib/) CONTAINS site-packages, so adding
+# the whole dir would copy the user's entire environment (tens of GB) into the
+# EXE. Bundle only the real stdlib and skip site-packages and other bulk.
+_STDLIB_SKIP = {"site-packages", "test", "tests", "idlelib", "turtledemo",
+                "__pycache__", "ensurepip", "lib2to3", "venv"}
 if _stdlib_dir and os.path.isdir(_stdlib_dir):
-    datas += [(_stdlib_dir, "lib-stdlib")]
-if _platstdlib_dir and os.path.isdir(_platstdlib_dir) and _platstdlib_dir != _stdlib_dir:
-    datas += [(_platstdlib_dir, "lib-platstdlib")]
+    for _entry in sorted(Path(_stdlib_dir).iterdir()):
+        if _entry.name in _STDLIB_SKIP:
+            continue
+        if _entry.is_dir():
+            datas += [(str(_entry), "lib-stdlib/" + _entry.name)]
+        else:
+            datas += [(str(_entry), "lib-stdlib")]
 # ---------------------------------------------------------------------------
 binaries  = []
 hiddenimports = []
@@ -105,18 +114,18 @@ for pkg in [
     except Exception:
         pass
 
-# Backend source — copy only app code, never data/ (models & uploads are
-# created fresh at runtime and must never be bundled into the EXE)
+# Backend source — ALLOWLIST only. A developer's local backend/ folder can hold
+# huge untracked data (venvs, weights, training runs, uploads); copying "everything
+# except data/" once produced a ~90 GB bundle. Only app code is needed at runtime.
+_BACKEND_DIRS = {"app", "scripts"}
+_BACKEND_FILE_EXT = {".py", ".txt", ".ini", ".cfg", ".json", ".md", ".sql", ".yaml", ".yml"}
 for item in BACKEND.iterdir():
-    if item.name in ("data", "__pycache__", ".env", ".env.example"):
-        continue
-    if item.is_dir():
-        # Recursively add subdirectory, skipping any __pycache__ inside
+    if item.is_dir() and item.name in _BACKEND_DIRS:
         for f in item.rglob("*"):
             if f.is_file() and "__pycache__" not in f.parts:
                 rel_dest = "backend/" + str(f.relative_to(BACKEND).parent).replace("\\", "/")
                 datas += [(str(f), rel_dest)]
-    elif item.is_file():
+    elif item.is_file() and item.suffix.lower() in _BACKEND_FILE_EXT:
         datas += [(str(item), "backend")]
 
 # React build artefacts
