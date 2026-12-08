@@ -45,6 +45,22 @@ import redis as redis_lib
 _REGION_CLASS_NAMES = {"plate", "badge", "region", "serial", "serial_region"}
 
 
+class _StopRequested(Exception):
+    """The user pressed Stop while photos were still being prepared."""
+
+
+def _stop_requested(task_id) -> bool:
+    """True once if the Stop button set the stop flag for this task (flag is cleared)."""
+    try:
+        r = redis_lib.from_url(settings.redis_url, socket_connect_timeout=1)
+        if r.get(f"stop_training:{task_id}"):
+            r.delete(f"stop_training:{task_id}")
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _plate_region_bbox(anns, iw, ih, region_names=None):
     """Pixel (x1,y1,x2,y2) of this image's "plate"/region annotation (a
     multi-character label like "plate" or "badge"), or None. A box drawn
@@ -391,10 +407,16 @@ def train_value_model(
                 "current": cur, "total": total, "line_crops": n})
         except Exception:
             pass
+        # Stop button: used to be ignored until the first epoch ended
+        if _stop_requested(self.request.id):
+            raise _StopRequested()
 
     region_names = {str(c).strip().lower() for c in region_classes} if region_classes else None
-    crops = _line_crops_for_project(img_rows, anns_by_image, progress, focus_color=focus_color,
-                                    region_names=region_names, plain_gray=plain_gray)
+    try:
+        crops = _line_crops_for_project(img_rows, anns_by_image, progress, focus_color=focus_color,
+                                        region_names=region_names, plain_gray=plain_gray)
+    except _StopRequested:
+        return {"error": "Training stopped by you (while cutting the photos)."}
     by_value = defaultdict(list)
     for im, text, img_id in crops:
         by_value[text].append((im, img_id))
@@ -416,6 +438,7 @@ def train_value_model(
     # Split per class FIRST (so no augmented copy of a val photo leaks into
     # train), then oversample the train side with independent augment draws.
     x_tr, y_tr, x_va, y_va = [], [], [], []
+    n_aug_seen = 0
     for value, items in by_value.items():
         rng.shuffle(items)
         n_val = max(1, int(round(len(items) * val_ratio))) if len(items) >= 2 else 0
@@ -423,6 +446,9 @@ def train_value_model(
             x_va.append(im.astype(np.float32) / 255.0)
             y_va.append(cls_index[value])
         for im, img_id in items[n_val:] or items[:1]:
+            n_aug_seen += 1
+            if n_aug_seen % 20 == 0 and _stop_requested(self.request.id):
+                return {"error": "Training stopped by you (while making training copies)."}
             copies = augment_copies * (3 if img_id in hard_ids else 1)
             x_tr.append(im.astype(np.float32) / 255.0)
             y_tr.append(cls_index[value])
