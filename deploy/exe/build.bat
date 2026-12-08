@@ -54,6 +54,10 @@ if not exist node_modules (
 
 set REACT_APP_API_URL=http://localhost:8005/api/v1
 set REACT_APP_BASE_URL=http://localhost:8005
+:: Build label shown bottom-right in the app: git commit + build time
+for /f %%i in ('git rev-parse --short HEAD 2^>nul') do set "GIT_SHORT=%%i"
+if not defined GIT_SHORT set "GIT_SHORT=unknown"
+set "REACT_APP_BUILD_ID=%GIT_SHORT% %date% %time:~0,5%"
 call npm run build
 if errorlevel 1 ( echo [ERROR] React build failed. & exit /b 1 )
 echo      Frontend built successfully.
