@@ -20,6 +20,9 @@ import TrainingHub from './TrainingHub';
 import { TestingHub } from './TestingPanel';
 import './TrainingHub.css';
 import ImageFilterBar, { DEFAULT_IMAGE_FILTER, filterImages, orientationOf } from './ImageFilterBar';
+
+// This (exe) edition has no image filter bar. Set to true to bring it back.
+const SHOW_IMAGE_FILTERS = false;
 import './AnnotationWorkspace.css';
 import { Sparkles, AlertTriangle, X, Upload, Image as ImageIcon, Check, ArrowLeft, ArrowRight, Brain, Rocket, Eye, Target, Tag, Package, Film, Undo2, Redo2, ZoomIn, ZoomOut, Maximize2, Trash2, ImageOff, RotateCw, RotateCcw, Grid3x3, Wand2, Square, PenTool, RefreshCw, Scissors, Copy, ClipboardPaste, Info } from 'lucide-react';
 
@@ -1779,8 +1782,10 @@ Do you want to proceed?`;
                                     <button className="al-filter-clear" onClick={() => setSuggestedImageIds(null)}>Clear</button>
                                 </div>
                             )}
+                            {SHOW_IMAGE_FILTERS && (
                             <ImageFilterBar classes={imageClassNames} filter={imgFilter} onChange={setImgFilter}
                                 total={images.length} shown={visibleImages.length} counts={orientationCounts} onReview={handleReviewFiltered} onRotate={handleRotateFiltered} onCopy={handleCopyFiltered} onCheckMismatch={handleCheckMismatch} onResetEmpty={handleResetEmpty} />
+                            )}
                             {visibleImages.map(img => {
                                 const isSuggested = suggestedImageIds?.has(String(img.id));
                                 return (
