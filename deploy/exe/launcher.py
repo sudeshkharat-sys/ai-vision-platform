@@ -221,6 +221,11 @@ def main() -> None:
     print("  Press Ctrl+C to stop all services and exit.")
     print("=" * 60 + "\n")
 
+    # Show training / worker / backend log lines in this window too, so you can
+    # watch progress here (they are also saved in the logs folder).
+    _tail_logs(BASE_DIR / "logs")
+    print(f"[logs] All service logs are in {BASE_DIR / 'logs'} and are shown below.\n")
+
     if open_browser:
         webbrowser.open(app_url)
 
@@ -262,6 +267,33 @@ def _shutdown(pg: PostgresManager, redis: RedisManager, celery: CeleryWorker | N
     print("[launcher] All services stopped. Goodbye.")
 
 
+def _tail_logs(log_dir: Path) -> None:
+    """Show every logs/*.log file in this console, each line prefixed with its file name."""
+    import threading
+    pos: dict = {}
+
+    def loop():
+        while True:
+            try:
+                for f in log_dir.glob("*.log"):
+                    size = f.stat().st_size
+                    start = pos.get(f, max(0, size - 2000))   # first time: only the recent end
+                    if size < start:
+                        start = 0                              # file was restarted
+                    if size > start:
+                        with open(f, "rb") as fh:
+                            fh.seek(start)
+                            data = fh.read().decode("utf-8", "replace")
+                        for line in data.splitlines():
+                            print(f"[{f.stem}] {line}", flush=True)
+                    pos[f] = size
+            except Exception:
+                pass
+            time.sleep(1)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def run_celery_worker() -> None:
     """Worker mode: the frozen exe re-invokes itself with --celery-worker."""
     import multiprocessing
@@ -283,4 +315,21 @@ if __name__ == "__main__":
     if "--celery-worker" in sys.argv:
         run_celery_worker()
     else:
-        main()
+        _log = BASE_DIR / "logs"
+        _log.mkdir(parents=True, exist_ok=True)
+        try:
+            main()
+        except SystemExit as e:
+            if e.code not in (0, None):
+                print(f"\n[launcher] Exited with code {e.code}. Scroll up for the reason.")
+                input("Press Enter to close this window...")
+            raise
+        except BaseException:
+            import traceback
+            tb = traceback.format_exc()
+            print("\n[launcher] CRASH:\n" + tb)
+            with open(_log / "launcher_crash.log", "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + tb + "\n")
+            print(f"Saved to {_log / 'launcher_crash.log'}")
+            input("Press Enter to close this window...")
+            sys.exit(1)
