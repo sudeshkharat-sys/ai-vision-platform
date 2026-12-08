@@ -566,7 +566,11 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                             (meta.char_error != null ? ` (char error ${meta.char_error}%)` : '')}
                                         {meta?.phase === 'extracting_characters' &&
                                             `Cutting characters… ${meta.current}/${meta.total} photos`}
-                                        {meta?.phase === 'augmenting' && 'Balancing classes with augmentation…'}
+                                        {meta?.phase === 'building_lines' &&
+                                            `Cutting the labeled boxes out of your photos… ${meta.current ?? 0}/${meta.total ?? '?'} photos (${meta.line_crops ?? 0} crops)`}
+                                        {meta?.phase === 'augmenting' && meta?.engine === 'value' &&
+                                            'Making extra training copies of each crop (a few minutes)…'}
+                                        {meta?.phase === 'augmenting' && meta?.engine !== 'value' && 'Balancing classes with augmentation…'}
                                         {meta?.phase === 'pretraining' &&
                                             `Building pre-trained base (one-time): ${meta.detail || ''}` +
                                             (meta.epoch ? ` — epoch ${meta.epoch}/${meta.total_epochs}` :

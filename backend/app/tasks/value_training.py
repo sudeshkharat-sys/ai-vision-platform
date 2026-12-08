@@ -407,6 +407,12 @@ def train_value_model(
     raw_counts = {c: len(v) for c, v in by_value.items()}
     hard_ids = set(hard_image_ids or [])
 
+    try:
+        self.update_state(state="STARTED", meta={
+            "phase": "augmenting", "engine": "value", "line_crops": len(crops)})
+    except Exception:
+        pass
+
     # Split per class FIRST (so no augmented copy of a val photo leaks into
     # train), then oversample the train side with independent augment draws.
     x_tr, y_tr, x_va, y_va = [], [], [], []
