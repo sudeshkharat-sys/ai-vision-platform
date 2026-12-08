@@ -20,13 +20,13 @@ import TrainingHub from './TrainingHub';
 import { TestingHub } from './TestingPanel';
 import './TrainingHub.css';
 import ImageFilterBar, { DEFAULT_IMAGE_FILTER, filterImages, orientationOf } from './ImageFilterBar';
-
-// This (exe) edition has no image filter bar. Set to true to bring it back.
-const SHOW_IMAGE_FILTERS = false;
 import './AnnotationWorkspace.css';
 import { Sparkles, AlertTriangle, X, Upload, Image as ImageIcon, Check, ArrowLeft, ArrowRight, Brain, Rocket, Eye, Target, Tag, Package, Film, Undo2, Redo2, ZoomIn, ZoomOut, Maximize2, Trash2, ImageOff, RotateCw, RotateCcw, Grid3x3, Wand2, Square, PenTool, RefreshCw, Scissors, Copy, ClipboardPaste, Info } from 'lucide-react';
 
 import { API_URL } from '../config';
+
+// This (exe) edition has no image filter bar. Set to true to bring it back.
+const SHOW_IMAGE_FILTERS = false;
 
 // Reports naturalWidth/naturalHeight once loaded so the parent can use the
 // browser-corrected dimensions (EXIF orientation, etc.) for scale calculation.
