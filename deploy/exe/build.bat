@@ -153,18 +153,31 @@ if exist "%PYI_DIST%\AIVision\data" (
 echo      PyInstaller temp : %PYI_WORK%
 echo      Final output     : %PYI_DIST%\AIVision\aivision.exe
 
-:: PyInstaller sometimes dies silently with code -1 when the PC runs low on memory
-:: (it analyses torch + tensorflow together). Try up to 3 times before giving up.
+:: PyInstaller sometimes ends with exit code -1 (a crash while Python shuts down, or
+:: low memory). Its output goes to a LOG FILE (this is how the build that worked
+:: before was run). A build counts as good if the exit code is 0, OR the log shows
+:: that the final COLLECT step completed. Up to 3 tries.
+set "PYI_LOG=%PYI_TEMP%\pyinstaller_build.log"
+if not exist "%PYI_TEMP%" mkdir "%PYI_TEMP%"
+echo      PyInstaller log  : %PYI_LOG%
+echo      This takes 10-20 minutes. The window stays quiet while it works.
 set "PYI_TRY=0"
 :pyi_run
 set /a PYI_TRY+=1
-python -m PyInstaller launcher.spec --noconfirm --workpath "%PYI_WORK%" --distpath "%PYI_DIST%"
+echo      PyInstaller try %PYI_TRY% of 3 ...
+python -m PyInstaller launcher.spec --noconfirm --workpath "%PYI_WORK%" --distpath "%PYI_DIST%" > "%PYI_LOG%" 2>&1
 set "PYI_RC=%errorlevel%"
 if "%PYI_RC%"=="0" goto pyi_done
-echo [WARN] PyInstaller failed with code %PYI_RC% on try %PYI_TRY% of 3.
+findstr /C:"Building COLLECT COLLECT-00.toc completed successfully" "%PYI_LOG%" >nul 2>&1
+if not errorlevel 1 goto pyi_done_with_code
+echo [WARN] PyInstaller failed with code %PYI_RC% on try %PYI_TRY% of 3. Last lines of the log:
+powershell -NoProfile -Command "Get-Content -Tail 12 -LiteralPath '%PYI_LOG%'"
 if %PYI_TRY% lss 3 goto pyi_run
-echo [ERROR] PyInstaller failed with code %PYI_RC% after 3 tries. Close other programs, restart the PC and try again.
+echo [ERROR] PyInstaller failed with code %PYI_RC% after 3 tries. Full log: %PYI_LOG%
+echo         Close other programs, restart the PC and try again.
 exit /b 1
+:pyi_done_with_code
+echo [WARN] PyInstaller returned code %PYI_RC% but its log says the build completed - continuing.
 :pyi_done
 if not exist "%PYI_DIST%\AIVision\aivision.exe" ( echo [ERROR] PyInstaller finished but %PYI_DIST%\AIVision\aivision.exe was not created. & exit /b 1 )
 
