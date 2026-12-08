@@ -223,8 +223,9 @@ def main() -> None:
 
     # Show training / worker / backend log lines in this window too, so you can
     # watch progress here (they are also saved in the logs folder).
-    _tail_logs(BASE_DIR / "logs")
-    print(f"[logs] All service logs are in {BASE_DIR / 'logs'} and are shown below.\n")
+    # The worker's celery.log lives in data\logs, the other logs in logs.
+    _tail_logs([BASE_DIR / "logs", BASE_DIR / "data" / "logs"])
+    print(f"[logs] Service logs ({BASE_DIR / 'logs'} and {BASE_DIR / 'data' / 'logs'}) are shown below.\n")
 
     if open_browser:
         webbrowser.open(app_url)
@@ -267,15 +268,15 @@ def _shutdown(pg: PostgresManager, redis: RedisManager, celery: CeleryWorker | N
     print("[launcher] All services stopped. Goodbye.")
 
 
-def _tail_logs(log_dir: Path) -> None:
-    """Show every logs/*.log file in this console, each line prefixed with its file name."""
+def _tail_logs(log_dirs) -> None:
+    """Show every *.log file of the given folders in this console, each line prefixed with its file name."""
     import threading
     pos: dict = {}
 
     def loop():
         while True:
             try:
-                for f in log_dir.glob("*.log"):
+                for f in [f for d in log_dirs for f in d.glob("*.log")]:
                     size = f.stat().st_size
                     start = pos.get(f, max(0, size - 2000))   # first time: only the recent end
                     if size < start:
