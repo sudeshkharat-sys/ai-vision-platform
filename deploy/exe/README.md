@@ -143,3 +143,18 @@ The launcher prints a verification report on every start. To skip it:
 ```ini
 skip_cuda_check = true
 ```
+
+---
+
+## Update an existing install (keeps your data)
+
+Run from `deploy\exe` (close AIVision first):
+
+```cmd
+update.bat "E:\AIVision-App\AIVision"
+```
+
+It builds the new version in a temporary folder, backs up the current program
+files, then replaces only `aivision.exe` and `_internal`. Your `data`, `logs` and
+`aivision.cfg` are never touched. Do **not** run `build.bat` straight into a folder
+that holds your data: PyInstaller empties its output folder (build.bat refuses to).
