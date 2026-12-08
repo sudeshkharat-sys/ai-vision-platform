@@ -837,6 +837,13 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                             <small>Classified value:</small>
                                             <span>{testResult.text || '(nothing)'}</span>
                                         </div>
+                                        {testResult.characters?.[0]?.input_preview && (
+                                            <div style={{ margin: '6px 0' }}>
+                                                <small className="ocr-hint">What the model saw (32×256, enlarged ×4):</small><br />
+                                                <img src={testResult.characters[0].input_preview} alt="model input"
+                                                    style={{ maxWidth: '100%', border: '1px solid #444', background: '#fff' }} />
+                                            </div>
+                                        )}
                                         {testResult.characters?.[0]?.top_values && (
                                             <small className="ocr-hint">
                                                 {testResult.characters[0].top_values.map(t =>

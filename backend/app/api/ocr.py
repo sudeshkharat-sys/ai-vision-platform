@@ -1647,7 +1647,12 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         crop = gray[y:y + h, x:x + w]
         if crop.size == 0:
             continue
-        norm = _normalize_line(crop).astype(np.float32) / 255.0
+        canvas = _normalize_line(crop)                  # uint8 32x256: exactly what the model sees
+        norm = canvas.astype(np.float32) / 255.0
+        # Shown in the test panel ("what the model saw"), to compare with the phone app's debug image
+        _ok_prev, _prev = cv2.imencode(".png", cv2.resize(
+            canvas, (canvas.shape[1] * 4, canvas.shape[0] * 4), interpolation=cv2.INTER_NEAREST))
+        input_preview = ("data:image/png;base64," + base64.b64encode(_prev.tobytes()).decode()) if _ok_prev else None
         probs = model.predict(norm[None, ..., None], verbose=0)[0]
         order = np.argsort(-probs)
         value = labels[int(order[0])]
@@ -1655,6 +1660,7 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         text_lines.append(value)
         results.append({
             "char": value, "confidence": conf, "box": [x, y, w, h],
+            "input_preview": input_preview,
             "top_values": [{"value": labels[int(i)],
                             "prob": round(float(probs[int(i)]), 4)}
                            for i in order[:3]],
