@@ -180,6 +180,8 @@ class TrainValueRequest(BaseModel):
     # Box classes that mark the plate / text region (None = built-in names)
     region_classes: Optional[List[str]] = None
     ignore_classes: Optional[List[str]] = None
+    # True = plain grayscale, exactly what the Android app does (no colour boost)
+    plain_gray: bool = False
 
 
 @router.post("/train-value/{project_id}")
@@ -205,6 +207,7 @@ async def start_value_training(
         learning_rate=req.learning_rate, val_ratio=req.val_ratio,
         synthetic_per_class=req.synthetic_per_class, focus_color=req.focus_color,
         region_classes=req.region_classes, ignore_classes=req.ignore_classes,
+        plain_gray=req.plain_gray,
     )
     return {"task_id": task.id, "status": "queued"}
 
@@ -1561,14 +1564,18 @@ def _load_value_model(project_id: str):
     return model, labels, focus_color
 
 
+def _value_meta(project_id: str) -> dict:
+    meta_path = settings.model_dir / project_id / "ocr_value" / "value_meta.json"
+    try:
+        return json.loads(meta_path.read_text())
+    except Exception:
+        return {}
+
+
 def _value_region_names(project_id: str):
     """Detector classes (e.g. "FUEL CAP") that were chosen when the value
     model was trained, as an upper-case set. None = use the default PLATE."""
-    meta_path = settings.model_dir / project_id / "ocr_value" / "value_meta.json"
-    try:
-        names = json.loads(meta_path.read_text()).get("region_classes")
-    except Exception:
-        return None
+    names = _value_meta(project_id).get("region_classes")
     return {str(n).strip().upper() for n in names} if names else None
 
 
@@ -1591,7 +1598,11 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
     from ..tasks.crnn_training import _normalize_line, _color_aware_gray
 
     model, labels, focus_color = _load_value_model(project_id)
-    gray = _color_aware_gray(img, focus_color=focus_color)
+    # Same grayscale the model was trained with (plain = what the Android app uses)
+    if _value_meta(project_id).get("plain_gray"):
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = _color_aware_gray(img, focus_color=focus_color)
 
     region_names = _value_region_names(project_id)
     plate_first = _yolo_plate_region(project_id, img, region_names=region_names)

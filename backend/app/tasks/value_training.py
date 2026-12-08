@@ -135,7 +135,7 @@ def _dedupe_char_boxes(chars, iou_thresh: float = 0.5):
 
 
 def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=None,
-                            region_names=None):
+                            region_names=None, plain_gray=False):
     """Cut every annotated text line. Prefers the image's whole "plate"
     region box (stable width, immune to per-character detection noise)
     over the character-box-extent crop; falls back to the extent crop
@@ -155,7 +155,10 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
         if img is None:
             continue
         ih, iw = img.shape[:2]
-        gray_full = _color_aware_gray(img, focus_color=focus_color)
+        # plain_gray=True matches the Android app, which uses a plain grayscale
+        # conversion (no colour boost) before reading the crop.
+        gray_full = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if plain_gray
+                     else _color_aware_gray(img, focus_color=focus_color))
         anns = anns_by_image.get(img_row["id"], [])
 
         # Detector region + a word label inside it (fuel cap -> PETROL / DIESEL):
@@ -349,6 +352,7 @@ def train_value_model(
     focus_color: str = None,
     region_classes: list = None,
     ignore_classes: list = None,
+    plain_gray: bool = False,
 ):
     """Train the whole-value classifier and export ocr_value.tflite +
     value_labels.txt. Classes = the distinct line texts actually labeled
@@ -390,7 +394,7 @@ def train_value_model(
 
     region_names = {str(c).strip().lower() for c in region_classes} if region_classes else None
     crops = _line_crops_for_project(img_rows, anns_by_image, progress, focus_color=focus_color,
-                                    region_names=region_names)
+                                    region_names=region_names, plain_gray=plain_gray)
     by_value = defaultdict(list)
     for im, text, img_id in crops:
         by_value[text].append((im, img_id))
@@ -554,6 +558,7 @@ def train_value_model(
         "epochs_run": len(epoch_hist),
         "low_data_classes": low_data_classes,
         "focus_color": focus_color,
+        "plain_gray": plain_gray,
         # which YOLO classes were the detector region / ignored (used when reading)
         "region_classes": region_classes,
         "ignore_classes": ignore_classes,

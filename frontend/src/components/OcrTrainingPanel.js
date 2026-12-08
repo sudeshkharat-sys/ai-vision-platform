@@ -37,6 +37,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
     // (segment model's dot masks reconnected into glyphs, read by the cnn model)
     const [engine, setEngine]     = useState('cnn');
     const [ignoreClasses, setIgnoreClasses] = useState([]);   // classes left out of training
+    const [plainGray, setPlainGray] = useState(true);          // whole word: match the Android app's grayscale
     // Reading type: 'word' = whole-word classifier (value engine), 'char' = character engines
     const readingType = engine === 'value' ? 'word' : 'char';
 
@@ -157,6 +158,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     epochs: crnnEpochs,
                     region_classes: regionPayload(regionClasses),
                     ignore_classes: ignoreClasses.length ? ignoreClasses : null,
+                    plain_gray: plainGray,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
                 : engine === 'crnn'
@@ -438,6 +440,14 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 the classes you never want read (e.g. urea cap).
                                 Exports <b>ocr_value.tflite</b> + <b>value_labels.txt</b>.
                             </p>
+                            <label className="ocr-finetune-toggle" style={{ flexBasis: '100%' }}>
+                                <input type="checkbox" checked={plainGray} disabled={running}
+                                    onChange={e => setPlainGray(e.target.checked)} />
+                                <span>
+                                    <b>Match the Android app (plain grayscale)</b> — recommended when
+                                    this model will run in a Flutter APK. Untick only to test in ai-vision.
+                                </span>
+                            </label>
                         </div>
                         ) : engine === 'tesseract' ? (
                         <div className="ocr-settings">
