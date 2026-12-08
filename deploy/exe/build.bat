@@ -133,6 +133,19 @@ set "PYI_TEMP=%BUILD_DRIVE%\aivision-build-temp"
 set "PYI_WORK=%PYI_TEMP%\work"
 set "PYI_DIST=%BUILD_DRIVE%\AIVision-App"
 
+:: Optional: build somewhere else with   set AIV_OUT=E:\AIVision-App-v2   (PowerShell: $env:AIV_OUT="E:\AIVision-App-v2")
+if defined AIV_OUT set "PYI_DIST=%AIV_OUT%"
+
+:: SAFETY: PyInstaller empties its output folder first. If a previous build
+:: already holds your data there, a new build would DELETE all projects.
+if exist "%PYI_DIST%\AIVision\data" (
+    echo.
+    echo [STOP] %PYI_DIST%\AIVision\data already exists - building here would DELETE it.
+    echo        Either build to a NEW folder:   set AIV_OUT=E:\AIVision-App-v2
+    echo        or move/copy that data folder somewhere safe first, then build again.
+    exit /b 1
+)
+
 echo      PyInstaller temp : %PYI_WORK%
 echo      Final output     : %PYI_DIST%\AIVision\aivision.exe
 
