@@ -153,10 +153,19 @@ if exist "%PYI_DIST%\AIVision\data" (
 echo      PyInstaller temp : %PYI_WORK%
 echo      Final output     : %PYI_DIST%\AIVision\aivision.exe
 
-python -m PyInstaller launcher.spec --noconfirm ^
-    --workpath "%PYI_WORK%" ^
-    --distpath "%PYI_DIST%"
-if %errorlevel% neq 0 ( echo [ERROR] PyInstaller failed with code %errorlevel%. & exit /b 1 )
+:: PyInstaller sometimes dies silently with code -1 when the PC runs low on memory
+:: (it analyses torch + tensorflow together). Try up to 3 times before giving up.
+set "PYI_TRY=0"
+:pyi_run
+set /a PYI_TRY+=1
+python -m PyInstaller launcher.spec --noconfirm --workpath "%PYI_WORK%" --distpath "%PYI_DIST%"
+set "PYI_RC=%errorlevel%"
+if "%PYI_RC%"=="0" goto pyi_done
+echo [WARN] PyInstaller failed with code %PYI_RC% on try %PYI_TRY% of 3.
+if %PYI_TRY% lss 3 goto pyi_run
+echo [ERROR] PyInstaller failed with code %PYI_RC% after 3 tries. Close other programs, restart the PC and try again.
+exit /b 1
+:pyi_done
 if not exist "%PYI_DIST%\AIVision\aivision.exe" ( echo [ERROR] PyInstaller finished but %PYI_DIST%\AIVision\aivision.exe was not created. & exit /b 1 )
 
 :: --------------------------------------------------------------------------
