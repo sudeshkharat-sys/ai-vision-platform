@@ -30,20 +30,20 @@ if exist "%TEMP_OUT%\AIVision\data" goto temp_has_data
 if exist "%TEMP_OUT%" rmdir /s /q "%TEMP_OUT%"
 
 echo.
-echo [update 1/3] Building the new version into %TEMP_OUT% ...
+echo [update 1/3] %time% - Building the new version into %TEMP_OUT% ...
 set "AIV_OUT=%TEMP_OUT%"
 call "%~dp0build.bat"
 if errorlevel 1 goto build_failed
 if not exist "%TEMP_OUT%\AIVision\aivision.exe" goto build_failed
 
 echo.
-echo [update 2/3] Backing up the current program files to %BACKUP% (data is not copied) ...
+echo [update 2/3] %time% - Backing up the current program files to %BACKUP% (data is not copied) ...
 robocopy "%TARGET%\_internal" "%BACKUP%\_internal" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS >nul
 if errorlevel 8 goto backup_failed
 copy /Y "%TARGET%\aivision.exe" "%BACKUP%\aivision.exe" >nul
 
 echo.
-echo [update 3/3] Replacing the program files in %TARGET% ...
+echo [update 3/3] %time% - Replacing the program files in %TARGET% ...
 robocopy "%TEMP_OUT%\AIVision\_internal" "%TARGET%\_internal" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS >nul
 if errorlevel 8 goto copy_failed
 copy /Y "%TEMP_OUT%\AIVision\aivision.exe" "%TARGET%\aivision.exe" >nul
@@ -51,7 +51,7 @@ if errorlevel 1 goto copy_failed
 
 echo.
 echo ============================================================
-echo  UPDATE COMPLETE
+echo  UPDATE COMPLETE at %time%
 echo  Updated : %TARGET%
 echo  Data    : untouched
 echo  Backup of the old program files: %BACKUP%

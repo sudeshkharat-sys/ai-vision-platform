@@ -161,10 +161,12 @@ set "PYI_LOG=%PYI_TEMP%\pyinstaller_build.log"
 if not exist "%PYI_TEMP%" mkdir "%PYI_TEMP%"
 echo      PyInstaller log  : %PYI_LOG%
 echo      This takes 10-20 minutes. The window stays quiet while it works.
+echo      To watch progress, in another PowerShell window run:
+echo        Get-Content "%PYI_LOG%" -Wait -Tail 5
 set "PYI_TRY=0"
 :pyi_run
 set /a PYI_TRY+=1
-echo      PyInstaller try %PYI_TRY% of 3 ...
+echo      PyInstaller try %PYI_TRY% of 3 - started at %time%
 python -m PyInstaller launcher.spec --noconfirm --workpath "%PYI_WORK%" --distpath "%PYI_DIST%" > "%PYI_LOG%" 2>&1
 set "PYI_RC=%errorlevel%"
 if "%PYI_RC%"=="0" goto pyi_done
@@ -179,6 +181,7 @@ exit /b 1
 :pyi_done_with_code
 echo [WARN] PyInstaller returned code %PYI_RC% but its log says the build completed - continuing.
 :pyi_done
+echo      PyInstaller finished at %time%
 if not exist "%PYI_DIST%\AIVision\aivision.exe" ( echo [ERROR] PyInstaller finished but %PYI_DIST%\AIVision\aivision.exe was not created. & exit /b 1 )
 
 :: --------------------------------------------------------------------------

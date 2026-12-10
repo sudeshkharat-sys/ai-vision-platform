@@ -26,6 +26,38 @@ function AccSparkline({ history }) {
     );
 }
 
+/* Loss over epochs: one line for the training loss, one for the validation loss */
+function LossSparkline({ history }) {
+    const train = (history || []).map(h => h.loss);
+    const val = (history || []).map(h => h.val_loss);
+    const all = [...train, ...val].filter(v => v != null);
+    if (all.length < 2) return null;
+    const W = 260, H = 56;
+    const min = Math.min(...all), max = Math.max(...all);
+    const range = max - min || 0.01;
+    // turn one list of numbers into the points of a line
+    const toPoints = (list) => {
+        const pts = [];
+        list.forEach((v, i) => {
+            if (v == null) return;
+            const x = list.length > 1 ? (i / (list.length - 1)) * W : 0;
+            const y = H - ((v - min) / range) * (H - 6) - 3;
+            pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        });
+        return pts.join(' ');
+    };
+    return (
+        <svg width={W} height={H} className="ocr-sparkline">
+            <polyline points={toPoints(train)} fill="none" stroke="#f87171" strokeWidth="2"
+                strokeLinejoin="round" strokeLinecap="round" />
+            <polyline points={toPoints(val)} fill="none" stroke="#fbbf24" strokeWidth="2"
+                strokeLinejoin="round" strokeLinecap="round" />
+        </svg>
+    );
+}
+
+const lossText = (v) => (v == null ? '—' : v.toFixed(4));
+
 const OcrTrainingPanel = ({ project, onClose }) => {
     const [stats, setStats]       = useState(null);
     const [regionClasses, setRegionClasses] = useRegionClasses(stats?.all_class_counts);
@@ -586,10 +618,20 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                         <Square size={13} /> Stop
                                     </button>
                                 </div>
-                                {history.length > 0 && (
+                                {history.some(h => h.val_accuracy != null) && (
                                     <div className="ocr-live">
                                         <AccSparkline history={history} />
                                         <span>val accuracy: {pct(history[history.length - 1]?.val_accuracy)}</span>
+                                    </div>
+                                )}
+                                {history.some(h => h.loss != null || h.val_loss != null) && (
+                                    <div className="ocr-live">
+                                        <LossSparkline history={history} />
+                                        <span>
+                                            <b style={{ color: '#f87171' }}>●</b> train loss: {lossText(history[history.length - 1]?.loss)}
+                                            {'  '}
+                                            <b style={{ color: '#fbbf24' }}>●</b> val loss: {lossText(history[history.length - 1]?.val_loss)}
+                                        </span>
                                     </div>
                                 )}
                             </div>
