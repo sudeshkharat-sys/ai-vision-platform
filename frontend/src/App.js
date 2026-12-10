@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Eye, ArrowLeft, LogOut } from 'lucide-react';
+import { Eye, ArrowLeft, LogOut, RefreshCw } from 'lucide-react';
 import './App.css';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import ProjectList from './components/ProjectList';
 import AnnotationWorkspace from './components/AnnotationWorkspace';
+import JobsPanel from './components/JobsPanel';
 import logoImg from './logo.png';
 
 import { API_URL } from './config';
@@ -44,6 +45,7 @@ function App() {
     const [currentUser, setCurrentUser]   = useState(null);
     const [currentProject, setCurrentProject] = useState(null);
     const [authChecking, setAuthChecking] = useState(true);
+    const [showJobs, setShowJobs]         = useState(false);   // the background Jobs window
 
     useEffect(() => {
         const token = localStorage.getItem('auth_token');
@@ -187,6 +189,11 @@ function App() {
                             {currentUser?.name?.[0]?.toUpperCase() || '?'}
                         </span>
                         <span className="app-user-name">{currentUser?.name}</span>
+                        <button className="app-logout-btn" onClick={() => setShowJobs(true)}
+                            title="See what the worker is running, and stop a job">
+                            <RefreshCw size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                            Jobs
+                        </button>
                         <button className="app-logout-btn" onClick={handleLogout} title="Sign out">
                             <LogOut size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
                             Sign Out
@@ -194,6 +201,8 @@ function App() {
                     </div>
                 </div>
             </header>
+
+            {showJobs && <JobsPanel onClose={() => setShowJobs(false)} />}
 
             <main className="app-main">
                 {currentProject ? (

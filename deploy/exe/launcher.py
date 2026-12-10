@@ -211,6 +211,17 @@ def main() -> None:
                                "celery": celery.process},
     )
 
+    # Let the web page restart the worker (the "Restart worker" button in its Jobs window)
+    from app import worker_control
+
+    def _restart_worker():
+        import redis as redis_lib
+        celery.stop()
+        _clear_running(redis_lib.from_url(f"redis://127.0.0.1:{redis_port}/1", socket_connect_timeout=2))
+        celery.start()
+
+    worker_control.restart_worker = _restart_worker
+
     # ------------------------------------------------------------------
     # All services up
     # ------------------------------------------------------------------

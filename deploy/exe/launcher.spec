@@ -205,6 +205,8 @@ hiddenimports += [
     "app.tasks.ai_prompt",
     "app.tasks.video_processing",
     "app.tasks.active_learning",
+    "app.api.jobs",
+    "app.worker_control",
     "app.api.projects",
     "app.api.images",
     "app.api.annotations",
