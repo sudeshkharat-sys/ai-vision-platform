@@ -12,6 +12,16 @@ def _as_list(v):
     return list(v) if isinstance(v, (list, tuple)) else [v]
 
 
+def _one_number(v):
+    """A 0-d tensor / numpy scalar / float -> float (None if it cannot be read)."""
+    try:
+        if hasattr(v, "item"):
+            return float(v.item())
+        return float(v)
+    except Exception:
+        return None
+
+
 def trainer_losses(trainer, default_names=("box_loss", "cls_loss", "dfl_loss")) -> dict:
     """{loss name: value} for the epoch just finished.
 
@@ -21,6 +31,15 @@ def trainer_losses(trainer, default_names=("box_loss", "cls_loss", "dfl_loss")) 
     silently empty for classifiers. A scalar is wrapped here, and for it the
     epoch-mean running loss (``tloss``) is preferred over the last batch's.
     """
+    # Newer Ultralytics (8.4+) keeps the losses as a DICT {name: value}: "tloss" is
+    # the epoch mean, "loss_items" the last batch. Prefer the epoch mean. Without this,
+    # the dict was treated as ONE item and the box/cls/dfl losses silently vanished
+    # (the loss chart and the loss columns of the results table stayed empty).
+    for attr in ("tloss", "loss_items"):
+        as_dict = getattr(trainer, attr, None)
+        if isinstance(as_dict, dict) and as_dict:
+            return {str(name): _one_number(value) for name, value in as_dict.items()}
+
     vals = _as_list(getattr(trainer, "loss_items", None))
     if vals is None:
         return {}
