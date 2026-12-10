@@ -239,6 +239,36 @@ def _split_images(img_rows, train_ratio=0.8, val_ratio=0.15, seed=42,
     return imgs[:n_train], imgs[n_train:n_train + n_val], imgs[n_train + n_val:]
 
 
+def _image_path_or_none(img_row):
+    """Where this image's file really is on disk, or None if the file is missing
+    (the database can list a file that is not in the uploads folder, e.g. after a
+    partial copy of the data folder)."""
+    real_path = Path(".") / img_row["filepath"].lstrip("/")
+    if not real_path.exists():
+        real_path = settings.upload_dir.parent / Path(img_row["filepath"].lstrip("/"))
+    return real_path if real_path.exists() else None
+
+
+def _report_missing_images(missing, total):
+    """Skip missing image files instead of failing the whole training, but say so loudly.
+    Fails only when NO image file exists at all."""
+    unique = sorted(set(missing))
+    if not unique:
+        return
+    message = (f"{len(unique)} image file(s) listed in the database are missing from the uploads "
+               f"folder and were SKIPPED. Example: {unique[0]}")
+    print(f"[training] WARNING: {message}")
+    try:
+        from .. import crash_logs
+        crash_logs.log_training("WARNING " + message)
+    except Exception:
+        pass
+    if len(unique) >= total:
+        raise FileNotFoundError(
+            f"None of the {total} images can be found on disk (first missing: {unique[0]}). "
+            "The uploads folder does not match the database - copy the data folder again.")
+
+
 def _write_split(dataset_path, split_name, split_imgs, anns_by_image, classes,
                  preprocess: bool = True,
                  task=None, progress_offset: int = 0, progress_total: int = 0):
@@ -246,10 +276,12 @@ def _write_split(dataset_path, split_name, split_imgs, anns_by_image, classes,
     (dataset_path / "images" / split_name).mkdir(parents=True, exist_ok=True)
     (dataset_path / "labels" / split_name).mkdir(parents=True, exist_ok=True)
 
+    missing = []     # image files that are not on disk (skipped)
     for idx, img in enumerate(split_imgs):
-        real_path = Path(".") / img["filepath"].lstrip("/")
-        if not real_path.exists():
-            real_path = settings.upload_dir.parent / Path(img["filepath"].lstrip("/"))
+        real_path = _image_path_or_none(img)
+        if real_path is None:
+            missing.append(img["filepath"])
+            continue
 
         # Index-prefixed so a duplicated entry (rare-class oversampling repeats
         # the same source image several times in split_imgs) gets its own file
@@ -289,6 +321,7 @@ def _write_split(dataset_path, split_name, split_imgs, anns_by_image, classes,
                     cls_idx = classes.index(ann["class_name"])
                     bbox = _polygon_tight_bbox(ann) or ann["bbox"]
                     f.write(f"{cls_idx} {bbox[0]} {bbox[1]} {bbox[2]} {bbox[3]}\n")
+    return missing
 
 
 def _polygon_tight_bbox(ann):
@@ -513,16 +546,18 @@ def _build_yolo_dataset(img_rows, anns_by_image, classes, project_id,
         except Exception:
             pass
 
-    _write_split(dataset_path, "train", train_imgs, anns_by_image, classes,
-                 preprocess=preprocess, task=task,
-                 progress_offset=0, progress_total=total)
-    _write_split(dataset_path, "val",   val_imgs,   anns_by_image, classes,
-                 preprocess=preprocess, task=task,
-                 progress_offset=len(train_imgs), progress_total=total)
+    missing = []
+    missing += _write_split(dataset_path, "train", train_imgs, anns_by_image, classes,
+                            preprocess=preprocess, task=task,
+                            progress_offset=0, progress_total=total)
+    missing += _write_split(dataset_path, "val",   val_imgs,   anns_by_image, classes,
+                            preprocess=preprocess, task=task,
+                            progress_offset=len(train_imgs), progress_total=total)
     if test_imgs:
-        _write_split(dataset_path, "test", test_imgs, anns_by_image, classes,
-                     preprocess=preprocess, task=task,
-                     progress_offset=len(train_imgs) + len(val_imgs), progress_total=total)
+        missing += _write_split(dataset_path, "test", test_imgs, anns_by_image, classes,
+                                preprocess=preprocess, task=task,
+                                progress_offset=len(train_imgs) + len(val_imgs), progress_total=total)
+    _report_missing_images(missing, len({i["filepath"] for i in train_imgs + val_imgs + test_imgs}))
 
     n_synthetic = _emnist_detection_images(classes, anns_by_image, dataset_path, imgsz=imgsz, task=task)
 
@@ -558,10 +593,12 @@ def _write_seg_split(dataset_path, split_name, split_imgs, anns_by_image, classe
     (dataset_path / "images" / split_name).mkdir(parents=True, exist_ok=True)
     (dataset_path / "labels" / split_name).mkdir(parents=True, exist_ok=True)
 
+    missing = []     # image files that are not on disk (skipped)
     for idx, img in enumerate(split_imgs):
-        real_path = Path(".") / img["filepath"].lstrip("/")
-        if not real_path.exists():
-            real_path = settings.upload_dir.parent / Path(img["filepath"].lstrip("/"))
+        real_path = _image_path_or_none(img)
+        if real_path is None:
+            missing.append(img["filepath"])
+            continue
 
         dest_name = f"{idx}_{os.path.basename(img['filepath'])}"
         dest_path = dataset_path / "images" / split_name / dest_name
@@ -598,6 +635,7 @@ def _write_seg_split(dataset_path, split_name, split_imgs, anns_by_image, classe
                     cls_idx = classes.index(ann["class_name"])
                     coords = " ".join(f"{x} {y}" for x, y in ann["points"])
                     f.write(f"{cls_idx} {coords}\n")
+    return missing
 
 
 def _build_yolo_seg_dataset(img_rows, anns_by_image, classes, project_id,
@@ -624,16 +662,18 @@ def _build_yolo_seg_dataset(img_rows, anns_by_image, classes, project_id,
         except Exception:
             pass
 
-    _write_seg_split(dataset_path, "train", train_imgs, anns_by_image, classes,
-                      preprocess=preprocess, task=task,
-                      progress_offset=0, progress_total=total)
-    _write_seg_split(dataset_path, "val", val_imgs, anns_by_image, classes,
-                      preprocess=preprocess, task=task,
-                      progress_offset=len(train_imgs), progress_total=total)
+    missing = []
+    missing += _write_seg_split(dataset_path, "train", train_imgs, anns_by_image, classes,
+                                 preprocess=preprocess, task=task,
+                                 progress_offset=0, progress_total=total)
+    missing += _write_seg_split(dataset_path, "val", val_imgs, anns_by_image, classes,
+                                 preprocess=preprocess, task=task,
+                                 progress_offset=len(train_imgs), progress_total=total)
     if test_imgs:
-        _write_seg_split(dataset_path, "test", test_imgs, anns_by_image, classes,
-                          preprocess=preprocess, task=task,
-                          progress_offset=len(train_imgs) + len(val_imgs), progress_total=total)
+        missing += _write_seg_split(dataset_path, "test", test_imgs, anns_by_image, classes,
+                                     preprocess=preprocess, task=task,
+                                     progress_offset=len(train_imgs) + len(val_imgs), progress_total=total)
+    _report_missing_images(missing, len({i["filepath"] for i in train_imgs + val_imgs + test_imgs}))
 
     data_yaml: dict = {
         "path":  str(dataset_path.absolute()),
