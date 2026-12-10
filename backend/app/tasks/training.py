@@ -78,14 +78,33 @@ def clahe_gamma_sharpen(img: np.ndarray) -> np.ndarray:
     return out
 
 
-def _preprocess_for_inspection(src_path: Path, dst_path: Path) -> None:
-    """Read src_path, apply clahe_gamma_sharpen, write to dst_path. Falls
-    back to a plain file copy if OpenCV cannot read the image."""
+def _shrink_to(img, max_side):
+    """Scale the picture down so its long side is at most max_side (never up).
+    YOLO shrinks every picture to the training size (imgsz) when it loads it, so
+    storing it at that size from the start gives the same training pictures. But
+    each epoch then reads small files instead of decoding full camera photos on a
+    single thread (the exe cannot use loader worker processes), which was the
+    reason the GPU sat waiting."""
+    if not max_side:
+        return img
+    h, w = img.shape[:2]
+    long_side = max(h, w)
+    if long_side <= max_side:
+        return img
+    scale = max_side / long_side
+    return cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))),
+                      interpolation=cv2.INTER_AREA)
+
+
+def _preprocess_for_inspection(src_path: Path, dst_path: Path, max_side=None) -> None:
+    """Read src_path, apply clahe_gamma_sharpen (at full size, as before), then
+    shrink to max_side and write to dst_path. Falls back to a plain file copy if
+    OpenCV cannot read the image."""
     img = cv2.imread(str(src_path))
     if img is None:
         shutil.copy(src_path, dst_path)
         return
-    cv2.imwrite(str(dst_path), clahe_gamma_sharpen(img))
+    cv2.imwrite(str(dst_path), _shrink_to(clahe_gamma_sharpen(img), max_side))
 
 
 # ── Shared helpers ────────────────────────────────────────────────
@@ -271,7 +290,8 @@ def _report_missing_images(missing, total):
 
 def _write_split(dataset_path, split_name, split_imgs, anns_by_image, classes,
                  preprocess: bool = True,
-                 task=None, progress_offset: int = 0, progress_total: int = 0):
+                 task=None, progress_offset: int = 0, progress_total: int = 0,
+                 max_side=None):
     """Copy (and optionally CLAHE-enhance) images and write label files for one split."""
     (dataset_path / "images" / split_name).mkdir(parents=True, exist_ok=True)
     (dataset_path / "labels" / split_name).mkdir(parents=True, exist_ok=True)
@@ -290,7 +310,7 @@ def _write_split(dataset_path, split_name, split_imgs, anns_by_image, classes,
         dest_path = dataset_path / "images" / split_name / dest_name
 
         if preprocess:
-            _preprocess_for_inspection(real_path, dest_path)
+            _preprocess_for_inspection(real_path, dest_path, max_side)
         else:
             shutil.copy(real_path, dest_path)
 
@@ -549,14 +569,15 @@ def _build_yolo_dataset(img_rows, anns_by_image, classes, project_id,
     missing = []
     missing += _write_split(dataset_path, "train", train_imgs, anns_by_image, classes,
                             preprocess=preprocess, task=task,
-                            progress_offset=0, progress_total=total)
+                            progress_offset=0, progress_total=total, max_side=imgsz)
     missing += _write_split(dataset_path, "val",   val_imgs,   anns_by_image, classes,
                             preprocess=preprocess, task=task,
-                            progress_offset=len(train_imgs), progress_total=total)
+                            progress_offset=len(train_imgs), progress_total=total, max_side=imgsz)
     if test_imgs:
         missing += _write_split(dataset_path, "test", test_imgs, anns_by_image, classes,
                                 preprocess=preprocess, task=task,
-                                progress_offset=len(train_imgs) + len(val_imgs), progress_total=total)
+                                progress_offset=len(train_imgs) + len(val_imgs), progress_total=total,
+                                max_side=imgsz)
     _report_missing_images(missing, len({i["filepath"] for i in train_imgs + val_imgs + test_imgs}))
 
     n_synthetic = _emnist_detection_images(classes, anns_by_image, dataset_path, imgsz=imgsz, task=task)
