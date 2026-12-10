@@ -225,7 +225,9 @@ def main() -> None:
     # watch progress here (they are also saved in the logs folder).
     # The worker's celery.log lives in data\logs, the other logs in logs.
     _tail_logs([BASE_DIR / "logs", BASE_DIR / "data" / "logs"])
-    print(f"[logs] Service logs ({BASE_DIR / 'logs'} and {BASE_DIR / 'data' / 'logs'}) are shown below.\n")
+    print(f"[logs] Service logs ({BASE_DIR / 'logs'} and {BASE_DIR / 'data' / 'logs'}) are shown below.")
+    print("[logs] Lines with !! are errors.  Type a command here:  jobs | stop <id> | kill | purge | help\n")
+    _start_console_commands(redis_port, celery)
 
     if open_browser:
         webbrowser.open(app_url)
@@ -286,11 +288,107 @@ def _tail_logs(log_dirs) -> None:
                             fh.seek(start)
                             data = fh.read().decode("utf-8", "replace")
                         for line in data.splitlines():
-                            print(f"[{f.stem}] {line}", flush=True)
+                            # "!!" makes a failed job easy to spot in a busy window
+                            bad = any(w in line for w in
+                                      ("Traceback", "ERROR", "raised unexpected", "Task handler raised"))
+                            print(f"[{f.stem}] {'!! ' if bad else ''}{line}", flush=True)
                     pos[f] = size
             except Exception:
                 pass
             time.sleep(1)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def _job_info(raw):
+    """(task id, short task name) from one stored Celery message."""
+    import json
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):          # jobs in "unacked" are stored as [message, ...]
+            data = data[0]
+        headers = data.get("headers", {})
+        return headers.get("id", "?"), str(headers.get("task", "?")).split(".")[-1]
+    except Exception:
+        return "?", "?"
+
+
+def _list_jobs(broker) -> None:
+    """Print the job the worker is running now and the jobs waiting behind it."""
+    running = [_job_info(v) for v in broker.hvals("unacked")]
+    waiting = [_job_info(v) for v in broker.lrange("celery", 0, -1)]
+    print("\n  RUNNING now (the worker is busy with this):")
+    for task_id, name in running:
+        print(f"    {task_id}  {name}")
+    if not running:
+        print("    (nothing)")
+    print("  WAITING (queued behind it):")
+    for task_id, name in waiting:
+        print(f"    {task_id}  {name}")
+    if not waiting:
+        print("    (nothing)")
+    print()
+
+
+def _stop_job(broker, flags, task_id: str) -> None:
+    """Stop one job. A waiting job is removed. A running job is asked to stop
+    (it stops at its next check); use 'kill' if it does not."""
+    removed = False
+    for raw in broker.lrange("celery", 0, -1):
+        if _job_info(raw)[0] == task_id:
+            broker.lrem("celery", 0, raw)
+            removed = True
+    flags.setex(f"stop_training:{task_id}", 300, "1")
+    if removed:
+        print(f"  Removed {task_id} from the waiting list.")
+    else:
+        print(f"  Asked {task_id} to stop. If it keeps running, type: kill")
+
+
+def _clear_running(broker) -> None:
+    """Forget the running job so Redis does not hand it to the worker again."""
+    broker.delete("unacked", "unacked_index")
+
+
+def _start_console_commands(redis_port: int, celery: CeleryWorker) -> None:
+    """Type commands in this window: jobs, stop <id>, kill, purge, help."""
+    import threading
+    import redis as redis_lib
+
+    def loop():
+        base = f"redis://127.0.0.1:{redis_port}"
+        broker = redis_lib.from_url(base + "/1", socket_connect_timeout=2)   # Celery queue
+        flags = redis_lib.from_url(base + "/0", socket_connect_timeout=2)    # stop flags
+        while True:
+            try:
+                line = input().strip()
+            except (EOFError, OSError):
+                return                                   # no keyboard attached
+            if not line:
+                continue
+            command, _, argument = line.partition(" ")
+            try:
+                if command == "jobs":
+                    _list_jobs(broker)
+                elif command == "stop" and argument:
+                    _stop_job(broker, flags, argument.strip())
+                elif command == "kill":
+                    print("  Stopping the worker and its running job...")
+                    celery.stop()
+                    _clear_running(broker)
+                    celery.start()
+                    print("  Worker restarted. (In the web page, press Stop on that job to clear it.)")
+                elif command == "purge":
+                    broker.delete("celery")
+                    print("  Waiting list cleared.")
+                else:
+                    print("  Commands:  jobs   |   stop <id>   |   kill   |   purge")
+                    print("    jobs   show the running job and the waiting jobs")
+                    print("    stop   stop one job (waiting: removed, running: asked to stop)")
+                    print("    kill   restart the worker (use when a job is stuck)")
+                    print("    purge  remove all waiting jobs")
+            except Exception as e:
+                print(f"  Command failed: {e}")
 
     threading.Thread(target=loop, daemon=True).start()
 
