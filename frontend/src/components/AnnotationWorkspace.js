@@ -1302,6 +1302,30 @@ Do you want to proceed?`;
         }
     };
 
+    // Big zips: type the path of the zip on this computer; the app reads it from disk.
+    const handleImportFromPath = async () => {
+        const path = window.prompt('Full path of the dataset zip on this computer, e.g. E:\\old\\dataset.zip');
+        if (!path) return;
+        setImportingDataset(true);
+        try {
+            const start = await axios.post(`${API_URL}/images/import-path/${project.id}`, { path });
+            let st;
+            do {
+                await new Promise(r => setTimeout(r, 2000));
+                st = (await axios.get(`${API_URL}/images/import-status/${start.data.job_id}`)).data;
+                showStatus(`Importing ${st.done}/${st.total}…`);
+            } while (st.state === 'running');
+            if (st.state === 'error') throw new Error(st.error);
+            showStatus(`✓ Imported ${st.done - st.skipped} images, ${st.annotations} annotations${st.skipped ? ` (${st.skipped} skipped)` : ''}`);
+            const imgRes = await axios.get(`${API_URL}/images/project/${project.id}`);
+            setImages(imgRes.data);
+        } catch (err) {
+            setError(err.response?.data?.detail || err.message || 'Failed to import dataset.');
+        } finally {
+            setImportingDataset(false);
+        }
+    };
+
     // Drag & drop handlers on the image list
     const handleDragOver = (e) => { e.preventDefault(); e.stopPropagation(); setIsDragOver(true); };
     const handleDragLeave = (e) => { e.preventDefault(); e.stopPropagation(); setIsDragOver(false); };
@@ -1743,6 +1767,11 @@ Do you want to proceed?`;
                             disabled={importingDataset}
                         />
                     </label>
+                    <button className="btn-action btn-action-secondary" onClick={handleImportFromPath}
+                        disabled={importingDataset}
+                        title="For big zips (GBs): type the zip's path on this computer; it is read from disk, no browser upload">
+                        ⬆ Import big zip (path)
+                    </button>
 
                     {/* Progress bar — visible only while uploading */}
                     {uploading && (

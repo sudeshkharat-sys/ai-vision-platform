@@ -1061,3 +1061,111 @@ async def import_dataset(
         "skipped": skipped,
         "classes": existing_classes,
     }
+
+
+# ── Dataset import from a zip already on this computer (for big zips) ─────
+# A 5 GB zip uploaded through the browser is slow and fills the TEMP drive.
+# Here the user types the path of the zip (e.g. E:\old\dataset.zip); the app
+# reads it straight from disk in the background and saves every 100 images.
+_IMPORT_JOBS = {}   # job_id -> dict(state, done, total, annotations, skipped, error, user_id)
+
+
+class ImportPathBody(BaseModel):
+    path: str
+
+
+@router.post("/import-path/{project_id}")
+async def import_from_path(
+    project_id: str,
+    body: ImportPathBody,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await get_owned_project(project_id, current_user, db)
+    zip_path = body.path.strip().strip('"')
+    if not os.path.isfile(zip_path) or not zip_path.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="That .zip file was not found on this computer.")
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=400, detail=f"Invalid dataset zip: {e}")
+
+    job_id = uuid.uuid4().hex
+    job = {"state": "running", "done": 0, "total": len(manifest.get("images", [])),
+           "annotations": 0, "skipped": 0, "error": None, "user_id": current_user.id}
+    _IMPORT_JOBS[job_id] = job
+    asyncio.create_task(_run_import(job, project_id, zip_path, manifest))
+    return {"job_id": job_id}
+
+
+async def _run_import(job, project_id, zip_path, manifest):
+    from ..database import async_session
+    log = logging.getLogger(__name__)
+    project_dir = settings.upload_dir / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        zf = zipfile.ZipFile(zip_path)
+        names = set(zf.namelist())
+        async with async_session() as db:
+            project = await db.get(Project, project_id)
+            classes = list(project.classes or [])
+            for entry in manifest.get("images", []):
+                job["done"] += 1
+                stored = entry.get("stored_filename")
+                arc = f"images/{stored}"
+                if not stored or arc not in names:
+                    job["skipped"] += 1
+                    continue
+                unique = f"{uuid.uuid4()}{os.path.splitext(stored)[1]}"
+                dest = project_dir / unique
+
+                def copy_one(arc=arc, dest=dest):
+                    with zf.open(arc) as src, open(dest, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                try:
+                    await run_in_threadpool(copy_one)
+                except Exception as e:
+                    log.warning("Import: could not copy %s: %s", arc, e)
+                    dest.unlink(missing_ok=True)
+                    job["skipped"] += 1
+                    continue
+                img = Image(
+                    project_id=project_id,
+                    filename=entry.get("filename", stored),
+                    filepath=f"/uploads/{project_id}/{unique}",
+                    width=entry.get("width") or 0,
+                    height=entry.get("height") or 0,
+                    status="annotated" if entry.get("annotations") else entry.get("status", "pending"),
+                )
+                db.add(img)
+                await db.flush()
+                for ann in entry.get("annotations", []):
+                    name = ann.get("class_name", "")
+                    if name and name not in classes:
+                        classes.append(name)
+                    db.add(Annotation(
+                        image_id=img.id, class_name=name, bbox=ann.get("bbox"),
+                        annotation_type=ann.get("annotation_type", "bbox"),
+                        points=ann.get("points"), state=ann.get("state"),
+                        source=ann.get("source", "manual")))
+                    job["annotations"] += 1
+                if job["done"] % 100 == 0:
+                    project.classes = classes
+                    await db.commit()
+            project.classes = classes
+            await db.commit()
+        zf.close()
+        job["state"] = "done"
+    except Exception as e:
+        log.exception("Dataset import failed")
+        job["error"] = f"{type(e).__name__}: {e}"
+        job["state"] = "error"
+
+
+@router.get("/import-status/{job_id}")
+async def import_status(job_id: str, current_user: User = Depends(get_current_user)):
+    job = _IMPORT_JOBS.get(job_id)
+    if job is None or job["user_id"] != current_user.id:
+        raise HTTPException(status_code=404, detail="Import not found.")
+    return {k: job[k] for k in ("state", "done", "total", "annotations", "skipped", "error")}
