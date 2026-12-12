@@ -1441,6 +1441,12 @@ Do you want to proceed?`;
         if (polyline && !annId) {
             // New drawn polyline/segment — POST it with normalized points (backend derives the AABB bbox)
             const points = polyline.map(p => [p.x / imgW, p.y / imgH]);
+            // Show it on the canvas right away; the server answer replaces this temporary copy
+            const tempId = `tmp-${Date.now()}`;
+            setAnnotations(prev => [...prev, {
+                id: tempId, image_id: currentImage.id, class_name: className,
+                annotation_type: shapeType, points, bbox: null, source: 'manual', state: null,
+            }]);
             axios.post(`${API_URL}/annotations`, {
                 image_id: currentImage.id,
                 class_name: className,
@@ -1448,7 +1454,7 @@ Do you want to proceed?`;
                 points,
             })
                 .then(res => {
-                    setAnnotations(prev => [...prev, res.data]);
+                    setAnnotations(prev => prev.map(a => a.id === tempId ? res.data : a));
                     pushHistory({ type: 'add', ann: res.data });
                     setImages(prev => prev.map(img =>
                         img.id === currentImage.id ? { ...img, status: 'annotated' } : img
@@ -1458,7 +1464,10 @@ Do you want to proceed?`;
                     );
                     showStatus(`Annotation added: ${className}`);
                 })
-                .catch(() => setError("Failed to save annotation."));
+                .catch(() => {
+                    setAnnotations(prev => prev.filter(a => a.id !== tempId));   // saving failed: take it off again
+                    setError("Failed to save annotation.");
+                });
             return;
         }
 
@@ -1483,13 +1492,19 @@ Do you want to proceed?`;
                 ann.width / imgW,
                 ann.height / imgH,
             ];
+            // Show the box right away; the server answer replaces this temporary copy
+            const tempId = `tmp-${Date.now()}`;
+            setAnnotations(prev => [...prev, {
+                id: tempId, image_id: currentImage.id, class_name: className,
+                annotation_type: 'bbox', bbox, points: null, source: 'manual', state: null,
+            }]);
             axios.post(`${API_URL}/annotations`, {
                 image_id: currentImage.id,
                 class_name: className,
                 bbox,
             })
                 .then(res => {
-                    setAnnotations(prev => [...prev, res.data]);
+                    setAnnotations(prev => prev.map(a => a.id === tempId ? res.data : a));
                     pushHistory({ type: 'add', ann: res.data });
                     setImages(prev => prev.map(img =>
                         img.id === currentImage.id ? { ...img, status: 'annotated' } : img
@@ -1499,7 +1514,10 @@ Do you want to proceed?`;
                     );
                     showStatus(`Annotation added: ${className}`);
                 })
-                .catch(() => setError("Failed to save annotation."));
+                .catch(() => {
+                    setAnnotations(prev => prev.filter(a => a.id !== tempId));   // saving failed: take it off again
+                    setError("Failed to save annotation.");
+                });
         }
     };
 
