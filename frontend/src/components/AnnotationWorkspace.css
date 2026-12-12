@@ -1287,3 +1287,15 @@
   border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 14px; cursor: pointer; transition: all 0.1s;
 }
 .ocr-word-key:hover, .ocr-word-key--first { background: rgba(220, 20, 60, 0.08); border-color: #dc143c; color: #dc143c; }
+
+/* Standard class picker: search on top, wrapped buttons (no long vertical list) */
+.class-picker--wide { width: 460px; max-width: 94vw; }
+.class-picker-custom--top { border-top: none; border-bottom: 1px solid #e5e5e5; }
+.class-picker-list--chips { padding: 4px 12px 12px; }
+.class-picker-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 2px; }
+.class-picker-chip {
+  font-size: 13px; font-weight: 600; color: #1a1a1a; background: #f8fafc;
+  border: 1px solid #e2e8f0; border-radius: 8px; padding: 7px 12px; cursor: pointer; transition: all 0.1s;
+}
+.class-picker-chip--used { border-style: dashed; }
+.class-picker-chip:hover, .class-picker-chip--first { background: rgba(220, 20, 60, 0.08); border-color: #dc143c; color: #dc143c; }

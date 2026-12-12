@@ -855,3 +855,10 @@
   white-space: nowrap;
 }
 .rp-class-custom button:hover { background: #b8102e; }
+
+/* Review class picker: search on top, wrapped buttons */
+.rp-class-picker { min-width: 300px; max-width: 460px; width: 90%; }
+.rp-class-list--chips { flex-direction: row; flex-wrap: wrap; gap: 6px; max-height: 260px; }
+.rp-class-list--chips .rp-class-item { width: auto; padding: 7px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-weight: 600; }
+.rp-class-item--first { border-color: #dc143c !important; color: #dc143c; background: rgba(220, 20, 60, 0.06); }
+.rp-class-nomatch { font-size: 12px; color: #888; }

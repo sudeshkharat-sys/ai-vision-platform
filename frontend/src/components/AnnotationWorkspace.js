@@ -139,7 +139,7 @@ const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0,
     const allOptions = [...classes, ...usedOnly]; // presets first, then extra used ones
 
     useEffect(() => {
-        if ((ocrMode || allOptions.length === 0) && inputRef.current) {
+        if (inputRef.current) {
             inputRef.current.focus();
         }
     }, []); // eslint-disable-line
@@ -229,13 +229,27 @@ const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0,
         );
     }
 
+    const typed = customClass.trim().toLowerCase();
+    const shownProject = classes.filter(c => c.toLowerCase().includes(typed));
+    const shownUsed = usedOnly.filter(c => c.toLowerCase().includes(typed));
+    const firstMatch = [...shownProject, ...shownUsed][0];
+
+    // Add button: always creates the typed text as a class
     const handleConfirmCustom = () => {
         if (customClass.trim()) onConfirm(customClass.trim());
+    };
+    // Enter: exact name or first match if there is one, otherwise a new class
+    const handleEnter = () => {
+        if (!customClass.trim()) return;
+        const exact = allOptions.find(c => c.toLowerCase() === typed);
+        if (exact) onConfirm(exact);
+        else if (firstMatch) onConfirm(firstMatch);
+        else onConfirm(customClass.trim());
     };
 
     return (
         <div className="class-picker-overlay" onClick={onCancel}>
-            <div className="class-picker" onClick={e => e.stopPropagation()}>
+            <div className="class-picker class-picker--wide" onClick={e => e.stopPropagation()}>
                 <div className="class-picker-header">
                     <span>
                         Select Class
@@ -259,51 +273,16 @@ const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0,
                     </div>
                 )}
 
-                {allOptions.length > 0 && (
-                    <div className="class-picker-list">
-                        {classes.length > 0 && (
-                            <p className="class-picker-section-label">Project Classes</p>
-                        )}
-                        {classes.map(cls => (
-                            <button
-                                key={cls}
-                                className="class-picker-item"
-                                onClick={() => onConfirm(cls)}
-                            >
-                                <span className="class-picker-dot" />
-                                {cls}
-                            </button>
-                        ))}
-
-                        {usedOnly.length > 0 && (
-                            <>
-                                <p className="class-picker-section-label class-picker-section-label--used">
-                                    Recently Used
-                                </p>
-                                {usedOnly.map(cls => (
-                                    <button
-                                        key={cls}
-                                        className="class-picker-item class-picker-item--used"
-                                        onClick={() => onConfirm(cls)}
-                                    >
-                                        <span className="class-picker-dot class-picker-dot--used" />
-                                        {cls}
-                                    </button>
-                                ))}
-                            </>
-                        )}
-                    </div>
-                )}
-
-                <div className="class-picker-custom">
+                {/* Search box first: type a few letters, Enter picks the first match */}
+                <div className="class-picker-custom class-picker-custom--top">
                     <input
                         ref={inputRef}
                         className="class-picker-input"
-                        placeholder={allOptions.length > 0 ? 'Or type a new class…' : 'Type a class name…'}
+                        placeholder={allOptions.length > 0 ? 'Search, or type a new class…' : 'Type a class name…'}
                         value={customClass}
                         onChange={e => setCustomClass(e.target.value)}
                         onKeyDown={e => {
-                            if (e.key === 'Enter') handleConfirmCustom();
+                            if (e.key === 'Enter') handleEnter();
                             if (e.key === 'Escape') onCancel();
                         }}
                     />
@@ -311,10 +290,48 @@ const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0,
                         className="class-picker-confirm"
                         onClick={handleConfirmCustom}
                         disabled={!customClass.trim()}
+                        title="Add the typed text as a new class"
                     >
                         Add
                     </button>
                 </div>
+
+                {allOptions.length > 0 && (
+                    <div className="class-picker-list class-picker-list--chips">
+                        {shownProject.length > 0 && (
+                            <p className="class-picker-section-label">Project Classes</p>
+                        )}
+                        <div className="class-picker-chips">
+                            {shownProject.map(cls => (
+                                <button
+                                    key={cls}
+                                    className={`class-picker-chip ${cls === firstMatch && typed ? 'class-picker-chip--first' : ''}`}
+                                    onClick={() => onConfirm(cls)}
+                                >{cls}</button>
+                            ))}
+                        </div>
+
+                        {shownUsed.length > 0 && (
+                            <>
+                                <p className="class-picker-section-label class-picker-section-label--used">
+                                    Recently Used
+                                </p>
+                                <div className="class-picker-chips">
+                                    {shownUsed.map(cls => (
+                                        <button
+                                            key={cls}
+                                            className={`class-picker-chip class-picker-chip--used ${cls === firstMatch && typed ? 'class-picker-chip--first' : ''}`}
+                                            onClick={() => onConfirm(cls)}
+                                        >{cls}</button>
+                                    ))}
+                                </div>
+                            </>
+                        )}
+                        {typed && !firstMatch && (
+                            <p className="class-picker-section-label">No match — Enter adds "{customClass.trim()}" as a new class</p>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );

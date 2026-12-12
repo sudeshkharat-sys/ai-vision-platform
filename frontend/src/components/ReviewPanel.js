@@ -25,9 +25,22 @@ const ClassPicker = ({ classes, onConfirm, onCancel }) => {
     const [custom, setCustom] = useState('');
     const inputRef = useRef(null);
 
+    // Focus the box so the user can start typing straight away
     useEffect(() => {
-        if (classes.length === 0 && inputRef.current) inputRef.current.focus();
-    }, []); // eslint-disable-line
+        if (inputRef.current) inputRef.current.focus();
+    }, []);
+
+    const typed = custom.trim().toLowerCase();
+    const shown = classes.filter(c => c.toLowerCase().includes(typed));
+
+    // Enter: exact name or first match if there is one, otherwise a new class
+    const handleEnter = () => {
+        if (!custom.trim()) return;
+        const exact = classes.find(c => c.toLowerCase() === typed);
+        if (exact) onConfirm(exact);
+        else if (shown.length > 0) onConfirm(shown[0]);
+        else onConfirm(custom.trim());
+    };
 
     return (
         <div className="rp-class-overlay" onClick={onCancel}>
@@ -36,26 +49,34 @@ const ClassPicker = ({ classes, onConfirm, onCancel }) => {
                     <span>Select Class</span>
                     <button onClick={onCancel}><X size={14} /></button>
                 </div>
-                {classes.length > 0 && (
-                    <div className="rp-class-list">
-                        {classes.map(cls => (
-                            <button key={cls} className="rp-class-item" onClick={() => onConfirm(cls)}>
-                                <span className="rp-class-dot" />
-                                {cls}
-                            </button>
-                        ))}
-                    </div>
-                )}
                 <div className="rp-class-custom">
                     <input
                         ref={inputRef}
                         value={custom}
                         onChange={e => setCustom(e.target.value)}
-                        placeholder="Custom class name…"
-                        onKeyDown={e => { if (e.key === 'Enter' && custom.trim()) onConfirm(custom.trim()); }}
+                        placeholder="Search, or type a new class…"
+                        onKeyDown={e => {
+                            if (e.key === 'Enter') handleEnter();
+                            if (e.key === 'Escape') onCancel();
+                        }}
                     />
-                    <button onClick={() => custom.trim() && onConfirm(custom.trim())}>Add</button>
+                    <button onClick={() => custom.trim() && onConfirm(custom.trim())}
+                        title="Add the typed text as a new class">Add</button>
                 </div>
+                {classes.length > 0 && (
+                    <div className="rp-class-list rp-class-list--chips">
+                        {shown.map((cls, i) => (
+                            <button key={cls}
+                                className={`rp-class-item ${i === 0 && typed ? 'rp-class-item--first' : ''}`}
+                                onClick={() => onConfirm(cls)}>
+                                {cls}
+                            </button>
+                        ))}
+                        {typed && shown.length === 0 && (
+                            <span className="rp-class-nomatch">No match — Enter adds "{custom.trim()}" as a new class</span>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );
