@@ -23,12 +23,9 @@ import redis as redis_lib
 
 
 def _train_device():
-    """CUDA device 0 when a GPU is usable, otherwise CPU (so training also runs on a PC without a GPU)."""
-    try:
-        import torch
-        return 0 if torch.cuda.is_available() else "cpu"
-    except Exception:
-        return "cpu"
+    """CUDA device 0 when a GPU is usable. With AIV_REQUIRE_GPU=1 (exe) a missing GPU is an error."""
+    from ..services.train_speed import pick_device
+    return pick_device()
 
 
 

@@ -142,6 +142,7 @@ def main() -> None:
     # Step 1 — CUDA verification
     # ------------------------------------------------------------------
     print("\n[Step 1/5] Verifying CUDA / GPU...")
+    cpu_only = bool(skip_cuda)      # skip_cuda_check=true in the config also means "no GPU needed"
     if skip_cuda:
         print("[cuda] Skipping CUDA check (skip_cuda_check=true in config).")
         cuda_status = None
@@ -149,15 +150,33 @@ def main() -> None:
         cuda_status = cuda_check.verify()
         cuda_status.print_report()
         if not cuda_status.gpu_ready:
-            print("\n[WARNING] GPU acceleration is not available.")
-            print("          The application will start in CPU-only mode.")
+            print("\n[WARNING] GPU acceleration is not available (the reasons are listed above).")
             print("          See CUDA_INSTALL_GUIDE.md for setup instructions.")
-            print("          Continuing in 5 seconds... (Ctrl+C to abort)\n")
-            try:
-                time.sleep(5)
-            except KeyboardInterrupt:
-                print("Aborted.")
-                sys.exit(0)
+            while True:
+                print("\n  What do you want to do?")
+                print("    1 = check the GPU again")
+                print("    2 = continue on the CPU only (training will be very slow)")
+                print("    3 = quit (fix the GPU first)")
+                try:
+                    choice = input("  Type 1, 2 or 3 and press Enter: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print("\nNo answer - quitting. Start the exe again from PowerShell.")
+                    sys.exit(1)
+                if choice == "1":
+                    cuda_status = cuda_check.verify()
+                    cuda_status.print_report()
+                    if cuda_status.gpu_ready:
+                        break
+                elif choice == "2":
+                    cpu_only = True
+                    print("[cuda] Continuing on the CPU only, as you chose.")
+                    break
+                elif choice == "3":
+                    print("Quitting.")
+                    sys.exit(0)
+
+    # Training refuses to run on the CPU unless the user chose CPU-only above
+    os.environ["AIV_REQUIRE_GPU"] = "0" if cpu_only else "1"
 
     # ------------------------------------------------------------------
     # Step 2 — PostgreSQL

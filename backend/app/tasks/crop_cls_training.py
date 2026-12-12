@@ -440,11 +440,8 @@ def _auto_imgsz(root: Path, limit: int = 200) -> int:
 
 
 def _device():
-    try:
-        import torch
-        return 0 if torch.cuda.is_available() else "cpu"
-    except Exception:
-        return "cpu"
+    from ..services.train_speed import pick_device
+    return pick_device()
 
 
 @celery_app.task(name="app.tasks.crop_cls_training.train_crop_cls_model", bind=True)

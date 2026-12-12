@@ -32,6 +32,25 @@ def gpu_status():
         return f"GPU check failed: {type(e).__name__}: {e}. Training will run on the CPU (slow)."
 
 
+def pick_device():
+    """Device for training: 0 (the GPU) or "cpu".
+
+    The exe sets AIV_REQUIRE_GPU=1 unless the user chose CPU-only at start-up. With
+    it, a missing GPU is a clear error and not a silent (very slow) CPU run.
+    Without it (Docker, local dev) a missing GPU simply means CPU."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return 0
+    except Exception:
+        pass
+    if os.environ.get("AIV_REQUIRE_GPU") == "1":
+        raise RuntimeError(
+            "No GPU available for training. " + gpu_status() +
+            " Fix the GPU, or restart the exe and choose option 2 (CPU only) at start-up.")
+    return "cpu"
+
+
 def loader_options(n_images, imgsz, log=print):
     """Return (workers, cache) to pass to model.train()."""
     default_workers = 0 if sys.platform == "win32" else min(2, os.cpu_count() or 1)
