@@ -76,6 +76,18 @@ pip install pyinstaller ^
     python-multipart websockets loguru
 if errorlevel 1 ( echo [ERROR] pip install failed. & exit /b 1 )
 
+:: Refuse to build an exe whose PyTorch has no GPU support (it would train on the CPU, very slow)
+echo      Checking PyTorch in this Python...
+python -c "import sys,torch; print('     ', sys.executable); print('      torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.is_available()); sys.exit(0 if torch.cuda.is_available() else 1)"
+if errorlevel 1 (
+    if not defined AIV_ALLOW_CPU (
+        echo [ERROR] This Python's PyTorch cannot use the GPU, so the exe would be CPU-only.
+        echo         Run the build from the conda env that prints "True" ^(conda activate ai-vision^),
+        echo         or set AIV_ALLOW_CPU=1 to build a CPU-only exe on purpose.
+        exit /b 1
+    )
+)
+
 :: --------------------------------------------------------------------------
 :: Step 5 - Check for portable binaries
 :: --------------------------------------------------------------------------
