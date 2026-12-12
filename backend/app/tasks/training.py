@@ -12,6 +12,7 @@ from ..connectors.statedb_connector import StateDBConnector
 from ..services.class_select import select_train_classes
 from ..services.data_segments import filter_by_segments
 from ..services.train_metrics import trainer_losses
+from ..services.train_speed import loader_options
 from ..services.segments_store import load_segments
 from collections import defaultdict
 import yaml
@@ -945,11 +946,7 @@ def train_seed_model(
     # disk (.npy next to the images) instead of RAM.
     # On Windows the default is 0: starting loader processes from the Celery worker
     # gave "Windows fatal exception: access violation" and the worker died mid-training.
-    _default_workers = 0 if sys.platform == "win32" else min(2, os.cpu_count() or 1)
-    _workers = int(os.environ.get("TRAIN_WORKERS", _default_workers))
-    _cache = os.environ.get("TRAIN_CACHE") or False   # no cache: RAM cache ran out of memory, disk cache filled the disk
-    if _cache in ("0", "false", "False", "none"):
-        _cache = False
+    _workers, _cache = loader_options(n_train + n_val, imgsz)
     # (older note) cache=True so
     # all images are loaded into RAM once before training begins, eliminating
     # per-epoch disk I/O that would otherwise stall the GPU between batches.
@@ -1164,13 +1161,14 @@ def train_main_model(
     )
 
     _batch = 0.90 if batch == -1 else batch
+    _workers, _cache = loader_options(n_train + n_val, imgsz)
 
     results = model.train(
         data=str(dataset_path / "data.yaml"),
         epochs=total_epochs,
         imgsz=imgsz,
         batch=_batch,
-        cache=False,         # no cache: RAM cache ran out of memory, disk cache filled the disk
+        cache=_cache,        # RAM cache only when small (see services/train_speed.py)
         amp=True,            # FP16 mixed precision — halves VRAM per tensor, faster tensor cores
         device=_train_device(),  # CUDA 0 when available, else CPU
         lr0=lr0,
@@ -1197,7 +1195,7 @@ def train_main_model(
         project=str(settings.model_dir / project_id),
         name="main_model",
         verbose=False,
-        workers=0,           # Celery workers are daemonic — cannot spawn DataLoader subprocesses
+        workers=_workers,    # 0 by default on Windows (TRAIN_WORKERS to test more)
     )
 
     # ── Discard if stopped by user ───────────────────────────────
@@ -1368,13 +1366,14 @@ def train_seg_model(
     )
 
     _batch = 0.90 if batch == -1 else batch
+    _workers, _cache = loader_options(n_train + n_val, imgsz)
 
     results = model.train(
         data=str(dataset_path / "data.yaml"),
         epochs=total_epochs,
         imgsz=imgsz,
         batch=_batch,
-        cache=False,         # no cache: RAM cache ran out of memory, disk cache filled the disk
+        cache=_cache,        # RAM cache only when small (see services/train_speed.py)
         amp=True,
         device=_train_device(),
         lr0=settings.seed_learning_rate,
@@ -1399,7 +1398,7 @@ def train_seg_model(
         project=str(settings.model_dir / project_id),
         name="seg_model",
         verbose=False,
-        workers=0,
+        workers=_workers,
     )
 
     if stop_flag['value']:

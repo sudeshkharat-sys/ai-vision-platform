@@ -658,12 +658,16 @@ def train_crop_cls_model(
         tl.log("Training started")
         tl.set("classifier", epoch=0, total_epochs=cls_epochs, history=[],
                samples={s: dict(c) for s, c in counts.items()})
+        from ..services.train_speed import loader_options
+        _workers, _cache = loader_options(
+            sum(counts["train"].values()) + sum(counts["val"].values()), cls_imgsz, log=tl.log)
         res = model.train(
             data=str(cls_root), epochs=cls_epochs, imgsz=cls_imgsz, batch=run_batch,
+            cache=_cache,
             device=device, amp=device == 0, lr0=settings.seed_learning_rate,
             cos_lr=True, patience=15, **cls_aug,
             project=str(settings.model_dir / project_id), name="crop_cls_classifier",
-            verbose=True, workers=0,
+            verbose=True, workers=_workers,
         )
         if stop["value"]:
             shutil.rmtree(res.save_dir, ignore_errors=True)
