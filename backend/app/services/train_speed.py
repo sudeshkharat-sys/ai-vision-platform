@@ -17,6 +17,21 @@ import os
 import sys
 
 
+def gpu_status():
+    """One readable line: which device training will use, and if it is the CPU, why."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return f"GPU: {torch.cuda.get_device_name(0)} (torch {torch.__version__}, CUDA {torch.version.cuda}) - training will use the GPU"
+        if torch.version.cuda is None:
+            why = "this torch is a CPU-only build (no CUDA files were bundled)"
+        else:
+            why = "torch has CUDA files but cannot reach the GPU (driver, busy GPU or CUDA_VISIBLE_DEVICES?)"
+        return f"NO GPU in this process: torch {torch.__version__}, torch.version.cuda={torch.version.cuda}. {why}. Training will run on the CPU (slow)."
+    except Exception as e:
+        return f"GPU check failed: {type(e).__name__}: {e}. Training will run on the CPU (slow)."
+
+
 def loader_options(n_images, imgsz, log=print):
     """Return (workers, cache) to pass to model.train()."""
     default_workers = 0 if sys.platform == "win32" else min(2, os.cpu_count() or 1)
@@ -43,6 +58,7 @@ def loader_options(n_images, imgsz, log=print):
                     cache = "ram"
             except Exception:
                 pass
+    log(gpu_status())
     log(f"Data loading: workers={workers}, cache={cache or 'off'} "
         f"(set TRAIN_WORKERS / TRAIN_CACHE to change)")
     return workers, cache
