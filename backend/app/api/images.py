@@ -966,6 +966,17 @@ async def export_file(job_id: str):
                         background=BackgroundTask(finish))
 
 
+def _import_log(msg):
+    """Write one line to logs/import.log (next to crash_backend.log) so a failed import can be understood."""
+    import datetime
+    try:
+        from ..crash_logs import get_log_dir
+        with open(get_log_dir() / "import.log", "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}\n")
+    except Exception:
+        pass
+
+
 @router.post("/import/{project_id}")
 async def import_dataset(
     project_id: str,
@@ -981,8 +992,10 @@ async def import_dataset(
     found in the manifest are merged into the project's class list.
     """
     project = await get_owned_project(project_id, current_user, db)
+    _import_log(f"IMPORT (upload) start: project={project_id} file={file.filename}")
 
     if not file.filename or not file.filename.endswith(".zip"):
+        _import_log("IMPORT (upload) refused: not a .zip file")
         raise HTTPException(status_code=400, detail="Only .zip files are supported.")
 
     # file.file is already a temp file on disk, so a big zip is NOT loaded into RAM.
@@ -990,8 +1003,10 @@ async def import_dataset(
         zf = zipfile.ZipFile(file.file)
         manifest = json.loads(zf.read("manifest.json"))
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
+        _import_log(f"IMPORT (upload) refused: invalid zip ({type(e).__name__}: {e}) - needs manifest.json at the top")
         raise HTTPException(status_code=400, detail=f"Invalid dataset zip: {e}")
-    zip_names = set(zf.namelist())   # read the file list once, not once per image
+    zip_names = set(zf.namelist())
+    _import_log(f"IMPORT (upload) zip opened: {len(manifest.get('images', []))} images in manifest, {len(zip_names)} files in zip")   # read the file list once, not once per image
 
     project_dir = settings.upload_dir / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -1016,6 +1031,7 @@ async def import_dataset(
                 shutil.copyfileobj(src, dst)   # copy in small pieces, not whole file in RAM
         except Exception as e:
             logging.getLogger(__name__).warning("Import: could not copy %s: %s", arcname, e)
+            _import_log(f"IMPORT (upload) could not copy {arcname}: {type(e).__name__}: {e}")
             dest_path.unlink(missing_ok=True)
             skipped.append(entry.get("filename", stored_name))
             continue
@@ -1051,6 +1067,7 @@ async def import_dataset(
 
     project.classes = existing_classes
     await db.commit()
+    _import_log(f"IMPORT (upload) done: {len(imported_images)} images, {imported_annotations} annotations, {len(skipped)} skipped")
     for img in imported_images:
         await db.refresh(img)
 
@@ -1083,13 +1100,17 @@ async def import_from_path(
 ):
     project = await get_owned_project(project_id, current_user, db)
     zip_path = body.path.strip().strip('"')
+    _import_log(f"IMPORT (path) start: project={project_id} path={zip_path}")
     if not os.path.isfile(zip_path) or not zip_path.lower().endswith(".zip"):
+        _import_log("IMPORT (path) refused: file not found or not a .zip")
         raise HTTPException(status_code=400, detail="That .zip file was not found on this computer.")
     try:
         with zipfile.ZipFile(zip_path) as zf:
             manifest = json.loads(zf.read("manifest.json"))
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
+        _import_log(f"IMPORT (path) refused: invalid zip ({type(e).__name__}: {e}) - needs manifest.json at the top")
         raise HTTPException(status_code=400, detail=f"Invalid dataset zip: {e}")
+    _import_log(f"IMPORT (path) zip ok: {len(manifest.get('images', []))} images in manifest")
 
     job_id = uuid.uuid4().hex
     job = {"state": "running", "done": 0, "total": len(manifest.get("images", [])),
@@ -1115,6 +1136,7 @@ async def _run_import(job, project_id, zip_path, manifest):
                 stored = entry.get("stored_filename")
                 arc = f"images/{stored}"
                 if not stored or arc not in names:
+                    _import_log(f"IMPORT (path) skipped, not in zip: {arc}")
                     job["skipped"] += 1
                     continue
                 unique = f"{uuid.uuid4()}{os.path.splitext(stored)[1]}"
@@ -1127,6 +1149,7 @@ async def _run_import(job, project_id, zip_path, manifest):
                     await run_in_threadpool(copy_one)
                 except Exception as e:
                     log.warning("Import: could not copy %s: %s", arc, e)
+                    _import_log(f"IMPORT (path) could not copy {arc}: {type(e).__name__}: {e}")
                     dest.unlink(missing_ok=True)
                     job["skipped"] += 1
                     continue
@@ -1153,11 +1176,15 @@ async def _run_import(job, project_id, zip_path, manifest):
                 if job["done"] % 100 == 0:
                     project.classes = classes
                     await db.commit()
+                    _import_log(f"IMPORT (path) progress: {job['done']}/{job['total']}")
             project.classes = classes
             await db.commit()
         zf.close()
         job["state"] = "done"
+        _import_log(f"IMPORT (path) done: {job['done']} images seen, {job['annotations']} annotations, {job['skipped']} skipped")
     except Exception as e:
+        import traceback
+        _import_log(f"IMPORT (path) FAILED at image {job['done']}/{job['total']}: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         log.exception("Dataset import failed")
         job["error"] = f"{type(e).__name__}: {e}"
         job["state"] = "error"
