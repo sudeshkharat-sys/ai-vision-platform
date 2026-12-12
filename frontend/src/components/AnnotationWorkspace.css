@@ -1277,3 +1277,13 @@
   border-color: #dc143c;
   color: #dc143c;
 }
+
+/* OCR picker when the class names are words (pink, white...): wrap, never slide sideways */
+.class-picker--words { width: 480px; max-width: 94vw; }
+.ocr-char-input--word { width: 80%; font-size: 16px; font-weight: 500; text-transform: none; padding: 10px 12px; text-align: left; }
+.ocr-word-grid { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 14px; overflow-y: auto; max-height: 45vh; }
+.ocr-word-key {
+  font-size: 14px; font-weight: 600; color: #334155; background: #f8fafc;
+  border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 14px; cursor: pointer; transition: all 0.1s;
+}
+.ocr-word-key:hover, .ocr-word-key--first { background: rgba(220, 20, 60, 0.08); border-color: #dc143c; color: #dc143c; }

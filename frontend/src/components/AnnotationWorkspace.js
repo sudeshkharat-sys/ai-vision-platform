@@ -130,6 +130,7 @@ const PolygonAnnotation = ({ ann, imgW, imgH, color, isSelected, isPanning, tota
 // ── Class Picker ────────────────────────────────────────────────
 const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0, ocrMode = false, onToggleMode }) => {
     const [customClass, setCustomClass] = useState('');
+    const [search, setSearch] = useState('');
     const inputRef = useRef(null);
 
     // Merge project classes + already-used classes, dedupe, keep order
@@ -146,9 +147,11 @@ const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0,
     // ── OCR mode: type the character (instant confirm) or click a key ──
     if (ocrMode) {
         const chars = [...new Set([...classes, ...usedOnly])];
+        const longNames = chars.some(c => c.length > 1);   // words, not single characters
+        const shownChars = chars.filter(c => c.toLowerCase().includes(search.trim().toLowerCase()));
         return (
             <div className="class-picker-overlay" onClick={onCancel}>
-                <div className="class-picker class-picker--ocr" onClick={e => e.stopPropagation()}>
+                <div className={`class-picker class-picker--ocr ${longNames ? 'class-picker--words' : ''}`} onClick={e => e.stopPropagation()}>
                     <div className="class-picker-header">
                         <span>
                             Which character is this?
@@ -171,26 +174,56 @@ const ClassPicker = ({ classes, usedClasses, onConfirm, onCancel, remaining = 0,
                             ))}
                         </div>
                     )}
-                    <input
-                        ref={inputRef}
-                        className="ocr-char-input"
-                        placeholder="type it"
-                        maxLength={1}
-                        value=""
-                        onChange={e => {
-                            const ch = e.target.value.toUpperCase();
-                            if (/^[0-9A-Z]$/.test(ch)) onConfirm(ch);
-                        }}
-                        onKeyDown={e => { if (e.key === 'Escape') onCancel(); }}
-                    />
-                    <p className="ocr-char-hint">Press the key on your keyboard — saves instantly. Or click below:</p>
-                    <div className="ocr-char-grid">
-                        {chars.map(cls => (
-                            <button key={cls} className="ocr-char-key" onClick={() => onConfirm(cls)}>
-                                {cls}
-                            </button>
-                        ))}
-                    </div>
+                    {longNames ? (
+                        <>
+                            {/* Class names are words (pink, white...): type to filter, Enter picks the first match */}
+                            <input
+                                ref={inputRef}
+                                className="ocr-char-input ocr-char-input--word"
+                                placeholder="type to search…"
+                                value={search}
+                                onChange={e => setSearch(e.target.value)}
+                                onKeyDown={e => {
+                                    if (e.key === 'Escape') onCancel();
+                                    if (e.key === 'Enter' && shownChars.length > 0) onConfirm(shownChars[0]);
+                                }}
+                            />
+                            <p className="ocr-char-hint">Click a class, or type a few letters and press Enter.</p>
+                            <div className="ocr-word-grid">
+                                {shownChars.map((cls, i) => (
+                                    <button key={cls}
+                                        className={`ocr-word-key ${i === 0 && search ? 'ocr-word-key--first' : ''}`}
+                                        onClick={() => onConfirm(cls)}>
+                                        {cls}
+                                    </button>
+                                ))}
+                                {shownChars.length === 0 && <span className="ocr-char-hint">No match</span>}
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <input
+                                ref={inputRef}
+                                className="ocr-char-input"
+                                placeholder="type it"
+                                maxLength={1}
+                                value=""
+                                onChange={e => {
+                                    const ch = e.target.value.toUpperCase();
+                                    if (/^[0-9A-Z]$/.test(ch)) onConfirm(ch);
+                                }}
+                                onKeyDown={e => { if (e.key === 'Escape') onCancel(); }}
+                            />
+                            <p className="ocr-char-hint">Press the key on your keyboard — saves instantly. Or click below:</p>
+                            <div className="ocr-char-grid">
+                                {chars.map(cls => (
+                                    <button key={cls} className="ocr-char-key" onClick={() => onConfirm(cls)}>
+                                        {cls}
+                                    </button>
+                                ))}
+                            </div>
+                        </>
+                    )}
                 </div>
             </div>
         );
