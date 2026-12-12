@@ -1295,7 +1295,7 @@ Do you want to proceed?`;
             setImages(imgRes.data);
             if (res.data.classes) setLocalClasses(res.data.classes);
         } catch (err) {
-            setError(err.response?.data?.detail || 'Failed to import dataset.');
+            setError(err.response?.data?.detail || (err.response ? 'Failed to import dataset.' : 'Import failed: the app stopped answering (the zip may be too big or the exe closed). Check logs\\crash_backend.log.'));
         } finally {
             setImportingDataset(false);
             if (datasetImportRef.current) datasetImportRef.current.value = '';

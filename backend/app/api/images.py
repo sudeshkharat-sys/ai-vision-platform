@@ -23,6 +23,8 @@ import io
 import json
 import uuid
 import zipfile
+import shutil
+import logging
 import tempfile
 from PIL import Image as PILImage
 
@@ -983,12 +985,13 @@ async def import_dataset(
     if not file.filename or not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only .zip files are supported.")
 
-    contents = await file.read()
+    # file.file is already a temp file on disk, so a big zip is NOT loaded into RAM.
     try:
-        zf = zipfile.ZipFile(io.BytesIO(contents))
+        zf = zipfile.ZipFile(file.file)
         manifest = json.loads(zf.read("manifest.json"))
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=400, detail=f"Invalid dataset zip: {e}")
+    zip_names = set(zf.namelist())   # read the file list once, not once per image
 
     project_dir = settings.upload_dir / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -1001,15 +1004,21 @@ async def import_dataset(
     for entry in manifest.get("images", []):
         stored_name = entry.get("stored_filename")
         arcname = f"images/{stored_name}"
-        if not stored_name or arcname not in zf.namelist():
+        if not stored_name or arcname not in zip_names:
             skipped.append(entry.get("filename", stored_name or "?"))
             continue
 
         file_ext = os.path.splitext(stored_name)[1]
         unique_filename = f"{uuid.uuid4()}{file_ext}"
         dest_path = project_dir / unique_filename
-        with zf.open(arcname) as src, open(dest_path, "wb") as dst:
-            dst.write(src.read())
+        try:
+            with zf.open(arcname) as src, open(dest_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)   # copy in small pieces, not whole file in RAM
+        except Exception as e:
+            logging.getLogger(__name__).warning("Import: could not copy %s: %s", arcname, e)
+            dest_path.unlink(missing_ok=True)
+            skipped.append(entry.get("filename", stored_name))
+            continue
 
         db_image = Image(
             project_id=project_id,
