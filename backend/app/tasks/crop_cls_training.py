@@ -439,6 +439,39 @@ def _auto_imgsz(root: Path, limit: int = 200) -> int:
     return int(min(448, max(160, round(med / 32) * 32)))
 
 
+def _shrink_crops(root: Path, imgsz: int, log=print) -> None:
+    """Save every crop at the training size (once), so the epochs read small files.
+
+    YOLO resizes each picture to imgsz at every epoch. Doing it once here means each
+    epoch decodes a small jpg and does no resize. The SHORT side is brought down to
+    imgsz (never up), so the picture YOLO sees afterwards is the same as before."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    files = [f for f in root.rglob("*.jpg")]
+
+    def shrink(path):
+        img = cv2.imread(str(path))
+        if img is None:
+            return 0
+        h, w = img.shape[:2]
+        short = min(h, w)
+        if short <= imgsz:
+            return 0
+        scale = imgsz / short
+        small = cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))),
+                           interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(path), small, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        return 1
+
+    threads = max(1, min(6, os.cpu_count() or 2))
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=threads) as ex:
+        changed = sum(ex.map(shrink, files))
+    log(f"Crops saved at the training size {imgsz}: {changed}/{len(files)} resized in {time.time() - t0:.0f}s "
+        "(each epoch now reads small files)")
+
+
 def _device():
     from ..services.train_speed import pick_device
     return pick_device()
@@ -674,6 +707,11 @@ def train_crop_cls_model(
                            scale=0.0, erasing=0.0, auto_augment=None)
         if not cls_imgsz:
             cls_imgsz = _auto_imgsz(cls_root)
+        tl.check_stop()
+        try:
+            _shrink_crops(cls_root, cls_imgsz, log=tl.log)
+        except Exception as e:      # an optimisation only: training still works with full-size crops
+            tl.log(f"Could not shrink the crops ({type(e).__name__}: {e}); continuing with full-size crops")
         # Auto batch = 90% of GPU memory (same as the detection trainers); CPU can't auto-size.
         from ..services.train_speed import gpu_batch_fraction
         run_batch = batch if batch != -1 else (gpu_batch_fraction() if device == 0 else 16)
