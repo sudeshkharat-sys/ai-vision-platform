@@ -181,6 +181,86 @@ async def crop_cls_predict(
     return result
 
 
+@router.post("/pause/{task_id}")
+async def pause_crop_cls_training(
+    task_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Pause: the training finishes the epoch it is on, keeps its checkpoint and crops,
+    and ends. POST /crop-cls/resume/{project_id} continues it."""
+    import redis as redis_lib
+    try:
+        redis_lib.from_url(settings.redis_url, socket_connect_timeout=2).setex(
+            f"pause_training:{task_id}", 3600, "1")
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Could not reach Redis: {e}")
+    return {"status": "pausing"}
+
+
+def _paused_state(project_id: str):
+    import json as _json
+    f = cls_dir(project_id) / "paused.json"
+    if not f.exists():
+        return None
+    try:
+        return _json.loads(f.read_text())
+    except Exception:
+        return None
+
+
+@router.get("/paused/{project_id}")
+async def paused_info(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_owned_project(project_id, current_user, db)
+    state = _paused_state(project_id)
+    if not state:
+        return {"paused": False}
+    done = 0
+    try:
+        from pathlib import Path as _P
+        csv = _P(state["save_dir"]) / "results.csv"
+        done = max(0, len(csv.read_text().splitlines()) - 1)
+    except Exception:
+        pass
+    return {"paused": True, "epochs_done": done, "total_epochs": state.get("total_epochs"),
+            "paused_at": state.get("paused_at")}
+
+
+@router.post("/resume/{project_id}")
+async def resume_paused(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_owned_project(project_id, current_user, db)
+    if not _paused_state(project_id):
+        raise HTTPException(status_code=404, detail="Nothing is paused for this project.")
+    from ..tasks.crop_cls_training import resume_crop_cls_model
+    task = resume_crop_cls_model.delay(project_id)
+    return {"task_id": task.id, "status": "queued"}
+
+
+@router.post("/discard-paused/{project_id}")
+async def discard_paused(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Throw the paused training away (deletes its saved crops and checkpoint)."""
+    import shutil as _sh
+    from pathlib import Path as _P
+    await get_owned_project(project_id, current_user, db)
+    state = _paused_state(project_id)
+    if state:
+        _sh.rmtree(state.get("save_dir", ""), ignore_errors=True)
+        _sh.rmtree(_P(f"./temp_cls_{project_id}"), ignore_errors=True)
+        (cls_dir(project_id) / "paused.json").unlink(missing_ok=True)
+    return {"status": "discarded"}
+
+
 @router.post("/stop/{task_id}")
 async def stop_crop_cls_training(
     task_id: str,

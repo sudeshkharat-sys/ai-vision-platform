@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { Layers, X, RefreshCw, Eye, Play, Upload, FolderUp, Inbox, Square } from 'lucide-react';
+import { Layers, X, RefreshCw, Eye, Play, Upload, FolderUp, Inbox, Square, Pause } from 'lucide-react';
 import { CLS_MODEL_GROUPS, DEFAULT_CLS_MODEL } from '../constants/yoloModels';
 import AugmentationSettings, { useAug, augPayload } from './AugmentationSettings';
 import SegmentPicker, { segmentPayload } from './SegmentPicker';
@@ -27,6 +27,7 @@ const STATUS_LABEL = {
     SUCCESS: { label: 'Done', cls: 'badge--done' },
     FAILURE: { label: 'Failed', cls: 'badge--fail' },
     REVOKED: { label: 'Stopped', cls: 'badge--fail' },
+    PAUSED: { label: 'Paused', cls: 'badge--pending' },
 };
 const DB_STATUS = { pending: 'PENDING', started: 'STARTED', success: 'SUCCESS', failure: 'FAILURE', revoked: 'REVOKED' };
 const ACTIVE = ['PENDING', 'STARTED'];
@@ -170,6 +171,7 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
     const [error, setError] = useState(null);
     const [view, setView] = useState('setup');      // 'setup' | 'jobs'
     const [jobs, setJobs] = useState([]);            // persisted classifier jobs, oldest first
+    const [paused, setPaused] = useState(null);       // info about a paused training (or null)
     const [activeJobId, setActiveJobId] = useState(null);
     const jobsRef = useRef([]);
     jobsRef.current = jobs;
@@ -198,6 +200,14 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
     }, [project.id]);
 
     useEffect(() => { load(); }, [load]);
+
+    // A paused training keeps its crops and checkpoint on the server: ask if there is one
+    const loadPaused = useCallback(() => {
+        axios.get(`${API_URL}/crop-cls/paused/${project.id}`)
+            .then(r => setPaused(r.data.paused ? r.data : null))
+            .catch(() => {});
+    }, [project.id]);
+    useEffect(() => { loadPaused(); }, [loadPaused]);
     const patchJob = (id, patch) => setJobs(prev => prev.map(j => (j.id === id ? { ...j, ...patch } : j)));
 
     // Turn a Celery task-status reply into job state, and persist it when the job ends.
@@ -207,22 +217,24 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
         let error = data.error || null;
         if (status === 'SUCCESS' && res?.error) { status = 'FAILURE'; error = res.error; }   // task returned {"error": ...}
         if (status === 'SUCCESS' && res?.stopped) status = 'REVOKED';                         // user pressed Stop
+        if (status === 'SUCCESS' && res?.paused) status = 'PAUSED';                           // user pressed Pause
         const meta = data.meta || null;
         const logs = res?.logs || meta?.logs || job.logs;
         const history = res?.history || meta?.history || job.history;
         const ticks = status === 'PENDING' ? (job.pendingTicks || 0) + 1 : 0;
         patchJob(job.id, { status, meta: meta || job.meta, result: status === 'SUCCESS' ? res : job.result,
                            error, logs, history, pendingTicks: ticks,
-                           ...(ACTIVE.includes(status) ? {} : { stopping: false }) });
+                           ...(ACTIVE.includes(status) ? {} : { stopping: false, pausing: false }) });
         if (!ACTIVE.includes(status)) {
             axios.patch(`${API_URL}/pipeline/jobs/${job.taskId}`, {
-                status: status === 'SUCCESS' ? 'success' : status === 'REVOKED' ? 'revoked' : 'failure',
+                status: status === 'SUCCESS' ? 'success' : (status === 'REVOKED' || status === 'PAUSED') ? 'revoked' : 'failure',
                 result_meta: { logs, history, summary: job.summary, result: status === 'SUCCESS' ? res : undefined, error },
                 finished_at: new Date().toISOString(),
             }).catch(() => {});
             if (status === 'SUCCESS') load();
+            if (status === 'PAUSED' || status === 'SUCCESS' || status === 'REVOKED') loadPaused();
         }
-    }, [load]);   // eslint-disable-line react-hooks/exhaustive-deps
+    }, [load, loadPaused]);   // eslint-disable-line react-hooks/exhaustive-deps
 
     // Saved jobs survive closing the panel / reloading the page
     useEffect(() => {
@@ -400,6 +412,41 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
         } catch (e) {
             setError(e.response?.data?.detail || 'Could not start training.');
         }
+    };
+
+    const pauseJob = async (job) => {
+        patchJob(job.id, { pausing: true });
+        await axios.post(`${API_URL}/crop-cls/pause/${job.taskId}`).catch(() => patchJob(job.id, { pausing: false }));
+    };
+
+    const resumePaused = async () => {
+        setError(null);
+        try {
+            const { data } = await axios.post(`${API_URL}/crop-cls/resume/${project.id}`);
+            const summary = `Resumed paused training (${paused?.epochs_done ?? '?'}/${paused?.total_epochs ?? '?'} epochs were done)`;
+            const job = {
+                id: data.task_id, taskId: data.task_id, status: 'PENDING', summary,
+                logs: [`Task ID: ${data.task_id}`, 'Waiting for the worker to pick the job up…'],
+                history: [], result: null, error: null, meta: null, startedAt: new Date(),
+            };
+            setJobs(prev => [...prev, job]);
+            setActiveJobId(job.id);
+            setView('jobs');
+            setPaused(null);
+            axios.post(`${API_URL}/pipeline/jobs`, {
+                task_id: data.task_id, project_id: project.id, job_type: 'cls_training',
+                result_meta: { logs: job.logs, summary, startedAt: job.startedAt.toISOString() },
+            }).catch(() => {});
+        } catch (e) {
+            setError(e.response?.data?.detail || 'Could not resume the paused training.');
+            loadPaused();
+        }
+    };
+
+    const discardPaused = async () => {
+        if (!window.confirm('Throw the paused training away? Its saved progress is deleted.')) return;
+        await axios.post(`${API_URL}/crop-cls/discard-paused/${project.id}`).catch(() => {});
+        setPaused(null);
     };
 
     const stopJob = async (job) => {
@@ -836,8 +883,16 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
                                                 <span className={`mtp-job-badge mtp-job-badge--lg ${info.cls}`}>{info.label}</span>
                                                 <span className="mtp-job-detail-time">{fmtTime(activeJob.startedAt)}</span>
                                                 {ACTIVE.includes(activeJob.status) && <span className="mtp-running-badge">● Live</span>}
-                                                {ACTIVE.includes(activeJob.status) && (
+                                                {activeJob.status === 'STARTED' && meta.stage === 'classifier' && (
                                                     <button className="mtp-stop-btn" style={{ marginLeft: 'auto' }}
+                                                            title="Finish this epoch, keep the progress, and stop. Resume continues from here."
+                                                            disabled={activeJob.pausing || activeJob.stopping} onClick={() => pauseJob(activeJob)}>
+                                                        <Pause size={14} /> {activeJob.pausing ? 'Pausing…' : 'Pause'}
+                                                    </button>
+                                                )}
+                                                {ACTIVE.includes(activeJob.status) && (
+                                                    <button className="mtp-stop-btn"
+                                                            style={activeJob.status === 'STARTED' && meta.stage === 'classifier' ? {} : { marginLeft: 'auto' }}
                                                             disabled={activeJob.stopping} onClick={() => stopJob(activeJob)}>
                                                         <Square size={14} /> {activeJob.stopping ? 'Stopping…' : 'Stop'}
                                                     </button>
@@ -863,6 +918,16 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
                                                     {meta.stage === 'classifier' && (
                                                         <div style={{ height: 6, background: '#eee', borderRadius: 4, marginTop: 6 }}>
                                                             <div style={{ width: `${pct}%`, height: '100%', background: '#dc143c', borderRadius: 4 }} />
+                                                        </div>
+                                                    )}
+                                                    {activeJob.pausing && activeJob.status === 'STARTED' && (
+                                                        <div className="mtp-info" style={{ marginTop: 8 }}>
+                                                            Pausing at the end of the current epoch (it can take a few minutes). Nothing is lost.
+                                                        </div>
+                                                    )}
+                                                    {activeJob.status === 'PAUSED' && (
+                                                        <div className="mtp-info" style={{ marginTop: 8 }}>
+                                                            Paused. Press "Resume paused training" at the bottom to continue.
                                                         </div>
                                                     )}
                                                     {activeJob.stopping && activeJob.status === 'STARTED' && (
@@ -910,6 +975,17 @@ export default function ClassifierTrainingPanel({ project, onClose }) {
                     <button className="mtp-train-btn" disabled={!canRun} onClick={startTraining}>
                         <Play size={16} /> Train classifier
                     </button>
+                    {paused && !anyRunning && (
+                        <>
+                            <button className="mtp-train-btn" onClick={resumePaused}
+                                    title="Continue the paused training from its last finished epoch">
+                                <Play size={16} /> Resume paused training ({paused.epochs_done ?? '?'}/{paused.total_epochs ?? '?'})
+                            </button>
+                            <button className="mtp-stop-btn" onClick={discardPaused} title="Delete the paused training">
+                                <X size={14} /> Discard paused
+                            </button>
+                        </>
+                    )}
                     {anyRunning && (
                         <button className="mtp-stop-btn" title="Stop all running and queued classifier jobs"
                                 onClick={() => jobs.filter(j => ACTIVE.includes(j.status) && !j.stopping).forEach(stopJob)}>

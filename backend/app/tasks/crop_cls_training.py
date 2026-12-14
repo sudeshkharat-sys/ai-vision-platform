@@ -444,6 +444,47 @@ def _device():
     return pick_device()
 
 
+def _finish_classifier(out_dir, cls_root, save_dir, ctx, history, tl):
+    """After the last epoch: copy the best weights, measure the confusion matrix, write the meta file."""
+    mode, preprocess, margin = ctx["mode"], ctx["preprocess"], ctx["margin"]
+    train_states, region_classes, det_name = ctx["train_states"], ctx["region_classes"], ctx["det_name"]
+    crop_class, label_classes, empty_label = ctx["crop_class"], ctx["label_classes"], ctx["empty_label"]
+    augment, deg, tr, cls_imgsz, batch = ctx["augment"], ctx["deg"], ctx["tr"], ctx["cls_imgsz"], ctx["batch"]
+    counts, result = ctx["counts"], dict(ctx["result"])
+    save_dir = Path(save_dir)
+    best = save_dir / "weights" / "best.pt"
+    shutil.copy(best, out_dir / CLS_FILES["classifier"])
+
+    confusion = _confusion(YOLO(str(best)), cls_root / "val", train_states)
+    total = sum(sum(r.values()) for r in confusion.values())
+    correct = sum(confusion[c][c] for c in confusion)
+    tl.log(f"Done. Validation accuracy {correct}/{total}")
+
+    meta = {
+        "mode": mode, "preprocess": bool(preprocess), "margin": margin,
+        "classes": train_states, "region_classes": region_classes,
+        "detector": det_name, "crop_class": crop_class, "label_classes": label_classes,
+        "empty_label": empty_label,
+        "augment": bool(augment), "degrees": deg, "translate": tr,
+        "cls_imgsz": cls_imgsz, "batch": batch,
+        "val_accuracy": round(correct / total, 4) if total else None,
+        "confusion": confusion,
+    }
+    (out_dir / CLS_FILES["meta"]).write_text(json.dumps(meta))
+    result.update({
+        "classes": train_states,
+        "val_accuracy": meta["val_accuracy"],
+        "confusion": confusion,
+        "samples": {s: dict(c) for s, c in counts.items()},
+        "classifier_metrics": history[-1] if history else {},
+        "history": history,
+        "model_path": str(out_dir / CLS_FILES["classifier"]),
+        "logs": tl.logs,
+    })
+    return result
+
+
+
 @celery_app.task(name="app.tasks.crop_cls_training.train_crop_cls_model", bind=True)
 def train_crop_cls_model(
     self,
@@ -582,6 +623,9 @@ def train_crop_cls_model(
     copies = rotate_copies if (augment and (deg > 0 or tr > 0)) else 0
 
     cls_root = Path(f"./temp_cls_{project_id}")
+    keep_root = False
+    # a new training replaces any paused one
+    (out_dir / "paused.json").unlink(missing_ok=True)
     try:
         train_i, val_i, test_i = _split_images(img_rows, anns_by_image=anns_by_image)
         split_map = {"train": train_i, "val": val_i}
@@ -667,45 +711,79 @@ def train_crop_cls_model(
             project=str(settings.model_dir / project_id), name="crop_cls_classifier",
             verbose=True, workers=_workers,
         )
+        ctx = {
+            "mode": mode, "preprocess": bool(preprocess), "margin": margin, "train_states": train_states,
+            "region_classes": region_classes, "det_name": det_name, "crop_class": crop_class,
+            "label_classes": label_classes, "empty_label": empty_label, "augment": bool(augment),
+            "deg": deg, "tr": tr, "cls_imgsz": cls_imgsz, "batch": batch,
+            "counts": {k: dict(v) for k, v in counts.items()}, "result": result,
+            "cls_epochs": cls_epochs, "total_epochs": cls_epochs,
+        }
+        if stop["value"] and stop.get("paused"):
+            # Pause: keep the crops and the checkpoint (last.pt) so Resume can continue from here
+            (out_dir / "paused.json").write_text(json.dumps({**ctx, "save_dir": str(res.save_dir),
+                                                             "paused_at": time.strftime("%Y-%m-%d %H:%M:%S")}))
+            keep_root = True
+            tl.log("Paused. Press Resume to continue from this epoch.")
+            return {"status": "paused", "paused": True, "logs": tl.logs}
         if stop["value"]:
             shutil.rmtree(res.save_dir, ignore_errors=True)
             raise _Stopped()
-        best = res.save_dir / "weights" / "best.pt"
-        shutil.copy(best, out_dir / CLS_FILES["classifier"])
-
-        confusion = _confusion(YOLO(str(best)), cls_root / "val", train_states)
-        total = sum(sum(r.values()) for r in confusion.values())
-        correct = sum(confusion[c][c] for c in confusion)
-        tl.log(f"Done. Validation accuracy {correct}/{total}")
-
-        meta = {
-            "mode": mode, "preprocess": bool(preprocess), "margin": margin,
-            "classes": train_states, "region_classes": region_classes,
-            "detector": det_name, "crop_class": crop_class, "label_classes": label_classes,
-            "empty_label": empty_label,
-            "augment": bool(augment), "degrees": deg, "translate": tr,
-            "cls_imgsz": cls_imgsz, "batch": batch,
-            "val_accuracy": round(correct / total, 4) if total else None,
-            "confusion": confusion,
-        }
-        (out_dir / CLS_FILES["meta"]).write_text(json.dumps(meta))
-        result.update({
-            "classes": train_states,
-            "val_accuracy": meta["val_accuracy"],
-            "confusion": confusion,
-            "samples": {s: dict(c) for s, c in counts.items()},
-            "classifier_metrics": history[-1] if history else {},
-            "history": history,
-            "model_path": str(out_dir / CLS_FILES["classifier"]),
-            "logs": tl.logs,
-        })
-        return result
+        return _finish_classifier(out_dir, cls_root, res.save_dir, ctx, history, tl)
     except _Stopped:
         _clear_stop(self.request.id)
         tl.log("Stopped by user")
         return {"status": "stopped", "stopped": True, "logs": tl.logs}
     finally:
-        shutil.rmtree(cls_root, ignore_errors=True)
+        if not keep_root:
+            shutil.rmtree(cls_root, ignore_errors=True)
+
+
+@celery_app.task(name="app.tasks.crop_cls_training.resume_crop_cls_model", bind=True)
+def resume_crop_cls_model(self, project_id: str):
+    """Continue a paused classifier training from its last saved epoch (last.pt)."""
+    tl = _TaskLog(self)
+    out_dir = cls_dir(project_id)
+    state_file = out_dir / "paused.json"
+    if not state_file.exists():
+        return {"error": "Nothing is paused for this project."}
+    ctx = json.loads(state_file.read_text())
+    save_dir = Path(ctx["save_dir"])
+    last = save_dir / "weights" / "last.pt"
+    cls_root = Path(f"./temp_cls_{project_id}")
+    if not last.exists() or not (cls_root / "train").exists():
+        return {"error": "The paused training files are gone (the crops or last.pt were deleted). "
+                         "Start a new training."}
+    state_file.unlink()          # if it pauses again a new file is written
+    keep_root = False
+    try:
+        total = ctx.get("total_epochs") or 0
+        tl.set("classifier", epoch=0, total_epochs=total, history=[], samples=ctx.get("counts"))
+        tl.log(f"Resuming the paused training from {last}")
+        device = _device()
+        from ..services.train_speed import gpu_status
+        tl.log(gpu_status())
+        history, starts, stop = [], [], {"value": False}
+        model = YOLO(str(last))
+        model.add_callback("on_fit_epoch_end", _make_epoch_callback(tl, total, history, starts, stop))
+        res = model.train(resume=True, device=device)     # everything else comes from the checkpoint
+        if stop["value"] and stop.get("paused"):
+            state_file.write_text(json.dumps({**ctx, "save_dir": str(res.save_dir),
+                                              "paused_at": time.strftime("%Y-%m-%d %H:%M:%S")}))
+            keep_root = True
+            tl.log("Paused again. Press Resume to continue.")
+            return {"status": "paused", "paused": True, "logs": tl.logs}
+        if stop["value"]:
+            shutil.rmtree(res.save_dir, ignore_errors=True)
+            raise _Stopped()
+        return _finish_classifier(out_dir, cls_root, res.save_dir, ctx, history, tl)
+    except _Stopped:
+        _clear_stop(self.request.id)
+        tl.log("Stopped by user")
+        return {"status": "stopped", "stopped": True, "logs": tl.logs}
+    finally:
+        if not keep_root:
+            shutil.rmtree(cls_root, ignore_errors=True)
 
 
 def build_label_preview(

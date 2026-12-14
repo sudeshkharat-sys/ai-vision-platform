@@ -733,6 +733,17 @@ def _build_yolo_seg_dataset(img_rows, anns_by_image, classes, project_id,
 def _make_epoch_callback(celery_task, total_epochs, epoch_history, epoch_start_times, stop_flag):
     """Return an on_fit_epoch_end callback that pushes live metrics to Celery."""
     def on_fit_epoch_end(trainer):
+        # Pause flag (crop classifier): finish this epoch, keep the checkpoint, end the run.
+        try:
+            _p = redis_lib.from_url(settings.redis_url, socket_connect_timeout=1)
+            if _p.get(f"pause_training:{celery_task.request.id}"):
+                _p.delete(f"pause_training:{celery_task.request.id}")
+                stop_flag['value'] = True
+                stop_flag['paused'] = True
+                trainer.stop = True
+                return
+        except Exception:
+            pass
         # Check Redis stop flag — set by cancel/force-stop-all endpoints
         try:
             _r = redis_lib.from_url(settings.redis_url, socket_connect_timeout=1)
