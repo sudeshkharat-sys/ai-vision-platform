@@ -13,6 +13,7 @@ from ..models.annotation import Annotation
 from ..models.user import User
 from ..schemas.base import ImageResponse
 from ..config import settings
+from ..services.dataset_zip import manifest_from_zip
 from ..api.auth import get_current_user
 from ..api.deps import get_owned_project, get_owned_image
 from typing import List
@@ -1001,9 +1002,9 @@ async def import_dataset(
     # file.file is already a temp file on disk, so a big zip is NOT loaded into RAM.
     try:
         zf = zipfile.ZipFile(file.file)
-        manifest = json.loads(zf.read("manifest.json"))
-    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
-        _import_log(f"IMPORT (upload) refused: invalid zip ({type(e).__name__}: {e}) - needs manifest.json at the top")
+        manifest = manifest_from_zip(zf)
+    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+        _import_log(f"IMPORT (upload) refused: invalid zip ({type(e).__name__}: {e}) (not an AI Vision zip, and not YOLO or COCO either)")
         raise HTTPException(status_code=400, detail=f"Invalid dataset zip: {e}")
     zip_names = set(zf.namelist())
     _import_log(f"IMPORT (upload) zip opened: {len(manifest.get('images', []))} images in manifest, {len(zip_names)} files in zip")   # read the file list once, not once per image
@@ -1018,7 +1019,7 @@ async def import_dataset(
 
     for entry in manifest.get("images", []):
         stored_name = entry.get("stored_filename")
-        arcname = f"images/{stored_name}"
+        arcname = entry.get("arc_path") or f"images/{stored_name}"
         if not stored_name or arcname not in zip_names:
             skipped.append(entry.get("filename", stored_name or "?"))
             continue
@@ -1106,9 +1107,9 @@ async def import_from_path(
         raise HTTPException(status_code=400, detail="That .zip file was not found on this computer.")
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            manifest = json.loads(zf.read("manifest.json"))
-    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
-        _import_log(f"IMPORT (path) refused: invalid zip ({type(e).__name__}: {e}) - needs manifest.json at the top")
+            manifest = manifest_from_zip(zf)
+    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+        _import_log(f"IMPORT (path) refused: invalid zip ({type(e).__name__}: {e}) (not an AI Vision zip, and not YOLO or COCO either)")
         raise HTTPException(status_code=400, detail=f"Invalid dataset zip: {e}")
     _import_log(f"IMPORT (path) zip ok: {len(manifest.get('images', []))} images in manifest")
 
@@ -1134,7 +1135,7 @@ async def _run_import(job, project_id, zip_path, manifest):
             for entry in manifest.get("images", []):
                 job["done"] += 1
                 stored = entry.get("stored_filename")
-                arc = f"images/{stored}"
+                arc = entry.get("arc_path") or f"images/{stored}"
                 if not stored or arc not in names:
                     _import_log(f"IMPORT (path) skipped, not in zip: {arc}")
                     job["skipped"] += 1
