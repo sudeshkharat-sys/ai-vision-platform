@@ -295,40 +295,60 @@ def _write_split(dataset_path, split_name, split_imgs, anns_by_image, classes,
     (dataset_path / "labels" / split_name).mkdir(parents=True, exist_ok=True)
 
     missing = []     # image files that are not on disk (skipped)
+    jobs = []        # (idx, img, real_path, dest_name, dest_path)
     for idx, img in enumerate(split_imgs):
         real_path = _image_path_or_none(img)
         if real_path is None:
             missing.append(img["filepath"])
             continue
-
         # Index-prefixed so a duplicated entry (rare-class oversampling repeats
         # the same source image several times in split_imgs) gets its own file
         # instead of silently overwriting the first copy at the same path.
         dest_name = f"{idx}_{os.path.basename(img['filepath'])}"
-        dest_path = dataset_path / "images" / split_name / dest_name
+        jobs.append((idx, img, real_path, dest_name, dataset_path / "images" / split_name / dest_name))
 
+    def prepare(job):
+        _, _, real_path, _, dest_path = job
         if preprocess:
             _preprocess_for_inspection(real_path, dest_path, max_side)
         else:
             shutil.copy(real_path, dest_path)
 
-        # Push preprocessing progress every 5 images (throttled to avoid Redis flood)
-        if task and preprocess and progress_total > 0 and (idx + 1) % 5 == 0:
-            current = progress_offset + idx + 1
+    # CLAHE + resize of full camera photos is the slow part (it used to run one picture at
+    # a time). OpenCV releases the GIL, so a few threads give a near-linear speed-up.
+    # TRAIN_PREP_THREADS=1 goes back to one at a time.
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        threads = int(os.environ.get("TRAIN_PREP_THREADS", min(6, os.cpu_count() or 2)))
+    except ValueError:
+        threads = 4
+    threads = max(1, threads)
+    last_push = [0.0]
+
+    def push_progress(done):
+        current = progress_offset + done
+        now = time.time()
+        if task and preprocess and progress_total > 0 and now - last_push[0] >= 1.0:   # throttle Redis
+            last_push[0] = now
             try:
                 task.update_state(
                     state="STARTED",
-                    meta={
-                        "phase": "preprocessing",
-                        "current": current,
-                        "total": progress_total,
-                        "split": split_name,
-                        "pct": round(current / progress_total * 100),
-                    },
+                    meta={"phase": "preprocessing", "current": current, "total": progress_total,
+                          "split": split_name, "pct": round(current / progress_total * 100)},
                 )
             except Exception:
                 pass
 
+    if threads == 1 or len(jobs) < 4:
+        for n, job in enumerate(jobs, 1):
+            prepare(job)
+            push_progress(n)
+    else:
+        with ThreadPoolExecutor(max_workers=threads) as ex:
+            for n, _ in enumerate(ex.map(prepare, jobs), 1):    # ex.map re-raises a worker error here
+                push_progress(n)
+
+    for idx, img, _real_path, dest_name, _dest_path in jobs:
         label_file = (
             dataset_path / "labels" / split_name
             / (os.path.splitext(dest_name)[0] + ".txt")
