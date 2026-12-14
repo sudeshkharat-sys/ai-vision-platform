@@ -30,6 +30,20 @@ def gpu_status():
         return f"GPU check failed: {type(e).__name__}: {e}. Training will run on the CPU (slow)."
 
 
+def gpu_batch_fraction():
+    """Share of GPU memory that automatic batch sizing may use.
+
+    It was 90%. On a Windows PC the desktop (Chrome, Teams...) already holds ~3 GB of the
+    GPU, so 90% fills the card and Windows starts paging GPU memory to RAM: iterations then
+    take 10 to 70 seconds and GPU-Util falls to near 0. 65% leaves room. Set
+    AIV_BATCH_FRACTION (for example 0.8) to change it."""
+    try:
+        value = float(os.environ.get("AIV_BATCH_FRACTION", "0.65"))
+    except ValueError:
+        value = 0.65
+    return min(0.95, max(0.3, value))
+
+
 def pick_device():
     """Device for training: 0 (the GPU) or "cpu".
 

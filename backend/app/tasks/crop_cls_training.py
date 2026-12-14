@@ -631,7 +631,8 @@ def train_crop_cls_model(
         if not cls_imgsz:
             cls_imgsz = _auto_imgsz(cls_root)
         # Auto batch = 90% of GPU memory (same as the detection trainers); CPU can't auto-size.
-        run_batch = batch if batch != -1 else (0.9 if device == 0 else 16)
+        from ..services.train_speed import gpu_batch_fraction
+        run_batch = batch if batch != -1 else (gpu_batch_fraction() if device == 0 else 16)
         if not cls_epochs or cls_epochs < 1:
             n_train = sum(counts["train"].values())
             cls_epochs = _recommended_epochs(n_train, batch if batch > 0 else 32)
