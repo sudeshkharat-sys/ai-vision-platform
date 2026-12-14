@@ -22,6 +22,7 @@ import configparser
 import os
 import signal
 import socket
+import subprocess
 import sys
 import time
 import webbrowser
@@ -121,6 +122,50 @@ def wait_for_backend(port: int, timeout: int = 120) -> bool:
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+def _other_aivision_pids():
+    """PIDs of other running aivision.exe processes (leftover workers from a window that was closed)."""
+    if os.name != "nt":
+        return []
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq aivision.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return []
+    mine = {os.getpid(), os.getppid()}
+    pids = []
+    for line in out.splitlines():
+        parts = [x.strip('"') for x in line.split('","')]
+        if len(parts) > 1 and parts[0].lower().startswith("aivision") and parts[1].isdigit():
+            if int(parts[1]) not in mine:
+                pids.append(int(parts[1]))
+    return pids
+
+
+def stop_leftover_instances() -> None:
+    """Closing the window can leave an old Celery worker running. Two workers take jobs
+    at the same time and share the GPU, so offer to stop them before starting."""
+    pids = _other_aivision_pids()
+    if not pids:
+        return
+    print(f"\n[WARNING] Another AI Vision program is still running (process ids: {', '.join(map(str, pids))}).")
+    print("          It is probably a worker left over from a window that was closed.")
+    print("          Two of them at once slow training down and can take your jobs.")
+    while True:
+        try:
+            choice = input("  1 = stop the old one and continue, 2 = quit  [1/2]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nNo answer - quitting.")
+            sys.exit(1)
+        if choice == "1":
+            for pid in pids:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+            time.sleep(2)
+            print("[cleanup] Old processes stopped.")
+            return
+        if choice == "2":
+            sys.exit(0)
+
+
 def main() -> None:
     print("=" * 60)
     print("  AI Vision Platform — Starting up")
@@ -141,6 +186,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # Step 1 — CUDA verification
     # ------------------------------------------------------------------
+    stop_leftover_instances()
     print("\n[Step 1/5] Verifying CUDA / GPU...")
     cpu_only = bool(skip_cuda)      # skip_cuda_check=true in the config also means "no GPU needed"
     if skip_cuda:

@@ -3,9 +3,7 @@
 The GPU is fast, but if the CPU is slow at reading and shrinking pictures the GPU
 sits idle (low GPU-Util in nvidia-smi). Two things help:
 
-1. cache  - keep the (already shrunk) pictures in RAM, so each epoch does not
-            decode every jpg again. Used automatically only when it is small
-            compared with the free RAM.
+1. cache  - OFF by default (it crashed the worker on Windows). TRAIN_CACHE=ram turns it on.
 2. workers - extra loader processes. Default 0 on Windows (they crashed there
             before: "access violation"). Turn on to test with TRAIN_WORKERS=2.
 
@@ -65,18 +63,9 @@ def loader_options(n_images, imgsz, log=print):
     elif forced in ("ram", "disk"):
         cache = forced
     else:
+        # No automatic cache: ultralytics fills it with threads that call cv2.imread, and on
+        # Windows that crashed the whole worker ("access violation", 12 Dec). Opt in with TRAIN_CACHE=ram.
         cache = False
-        # With loader processes every one gets its own copy of a RAM cache, so only
-        # use the automatic RAM cache when there are none.
-        if workers == 0:
-            try:
-                import psutil
-                need = n_images * imgsz * imgsz * 3 * 1.2      # pictures are stored at imgsz
-                free = psutil.virtual_memory().available
-                if need <= min(0.25 * free, 12 * 1024 ** 3):
-                    cache = "ram"
-            except Exception:
-                pass
     log(gpu_status())
     log(f"Data loading: workers={workers}, cache={cache or 'off'} "
         f"(set TRAIN_WORKERS / TRAIN_CACHE to change)")
