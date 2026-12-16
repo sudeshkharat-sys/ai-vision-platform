@@ -2147,10 +2147,12 @@ Do you want to proceed?`;
                                         listening={false}
                                     />
                                     {annotations.map(ann => {
-                                        const bx = (ann.bbox[0] - ann.bbox[2] / 2) * imgW;
-                                        const by = (ann.bbox[1] - ann.bbox[3] / 2) * imgH;
-                                        const bw = ann.bbox[2] * imgW;
-                                        const bh = ann.bbox[3] * imgH;
+                                        // polygon / segment annotations can have no bbox (null), so fall back to zeros
+                                        const bb = ann.bbox || [0, 0, 0, 0];
+                                        const bx = (bb[0] - bb[2] / 2) * imgW;
+                                        const by = (bb[1] - bb[3] / 2) * imgH;
+                                        const bw = bb[2] * imgW;
+                                        const bh = bb[3] * imgH;
                                         const unclassified = ann.source === 'ai_prompt' && !ann.class_name;
                                         const isSegment = ann.annotation_type === 'segment';
                                         const color = unclassified ? '#f59e0b' : ann.source === 'auto' ? '#a78bfa' : isSegment ? '#10b981' : '#f43f5e';
