@@ -139,6 +139,9 @@ class TrainSeedRequest(BaseModel):
     # Box classes that are the plate / text region (class-agnostic detector);
     # every other class becomes the generic "char". None = built-in names.
     region_classes: Optional[List[str]] = None
+    # Name of the single generic class in the class-agnostic detector (default "char";
+    # use e.g. "word" for Petrol/Diesel words inside a cap).
+    agnostic_name: str = "char"
 
 
 @router.post("/train-seed/{project_id}")
@@ -159,6 +162,7 @@ async def start_seed_training(
         augment=req.augment, aug_rotate_360=req.aug_rotate_360,
         region_classes=req.region_classes,
         segment_names=req.segment_names,
+        agnostic_name=req.agnostic_name,
     )
     return {"task_id": task.id, "status": "queued"}
 

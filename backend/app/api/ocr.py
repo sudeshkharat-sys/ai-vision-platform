@@ -615,7 +615,8 @@ def _yolo_char_only_boxes(project_id: str, img: np.ndarray, conf: float = 0.25):
         names = r.names or {}
         for b in r.boxes:
             cls_id = int(b.cls[0])
-            if str(names.get(cls_id, "")).strip().lower() != "char":
+            # skip the region ("plate") box; every other class is the generic box (named "char" by default)
+            if str(names.get(cls_id, "")).strip().lower() == "plate":
                 continue
             x1, y1, x2, y2 = (float(v) for v in b.xyxy[0])
             w, h = x2 - x1, y2 - y1

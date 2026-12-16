@@ -200,6 +200,7 @@ const TrainingPanel = ({ project, onClose }) => {
     const [preprocess, setPreprocess]   = useState(true);
     const [aug, setAug] = useAug({ copyPaste: 0.05 });
     const [classAgnostic, setClassAgnostic] = useState(false);
+    const [agnosticName, setAgnosticName] = useState('char');
     const [trainClasses, setTrainClasses] = useState([]);   // [] = all classes
     const [segmentNames, setSegmentNames] = useState([]);   // [] = no data-segment filter
     const [regionClasses, setRegionClasses] = useRegionClasses(stats?.class_breakdown);
@@ -510,7 +511,7 @@ const TrainingPanel = ({ project, onClose }) => {
                 class_agnostic: !!next.classAgnostic,
                 train_classes: next.trainClasses?.length ? next.trainClasses : null,
                 ...segmentPayload(next.segmentNames),
-                ...(next.classAgnostic ? { region_classes: regionPayload(next.regionClasses) } : {}),
+                ...(next.classAgnostic ? { region_classes: regionPayload(next.regionClasses), agnostic_name: next.agnosticName || 'char' } : {}),
                 ...augPayload(next.aug),
                 ...(next.customWeights ? { custom_weights: next.customWeights } : {}),
             });
@@ -576,7 +577,7 @@ const TrainingPanel = ({ project, onClose }) => {
                 logs: ['📋  Job queued — waiting for a free slot…'],
                 epochMeta: null, result: null, error: null, startedAt: new Date(),
             };
-            queueRef.current.push({ jobId: placeholder.id, projectId: project.id, modelName: activeModelName, epochs, preprocess, imgsz, batch, customWeights: modelSource === 'upload' ? selectedWeight : null, aug: { ...aug }, classAgnostic, trainClasses, regionClasses, segmentNames });
+            queueRef.current.push({ jobId: placeholder.id, projectId: project.id, modelName: activeModelName, epochs, preprocess, imgsz, batch, customWeights: modelSource === 'upload' ? selectedWeight : null, aug: { ...aug }, classAgnostic, agnosticName, trainClasses, regionClasses, segmentNames });
             setJobs(prev => [...prev, placeholder]);
             setActiveJobId(placeholder.id);
             setLaunching(false);
@@ -589,7 +590,7 @@ const TrainingPanel = ({ project, onClose }) => {
                 class_agnostic: classAgnostic,
                 train_classes: trainClasses.length ? trainClasses : null,
                 ...segmentPayload(segmentNames),
-                ...(classAgnostic ? { region_classes: regionPayload(regionClasses) } : {}),
+                ...(classAgnostic ? { region_classes: regionPayload(regionClasses), agnostic_name: agnosticName || 'char' } : {}),
                 ...augPayload(aug),
                 ...(modelSource === 'upload' && selectedWeight ? { custom_weights: selectedWeight } : {}),
             });
@@ -972,6 +973,18 @@ const TrainingPanel = ({ project, onClose }) => {
                                                     <span title="Trains a SEPARATE detector (seed_char_only_best.pt) that only finds character boxes, without trying to identify WHICH character each one is. On tightly-spaced or touching engraved characters, this tends to find tighter/more complete boxes than the normal per-character detector, because it only has one job instead of two. Character identity still comes from the CRNN/value classifier/CNN reading the boxes it finds. Does not replace or overwrite your normal seed_best.pt." style={{ cursor: 'help', color: '#aaa', fontSize: 11 }}>ⓘ</span>
                                                 </label>
                                             </div>
+                                            {classAgnostic && (
+                                                <div style={{ marginBottom: 10 }}>
+                                                    <label style={{ fontSize: 12, color: '#555' }}>
+                                                        Name of the box-only class{' '}
+                                                        <input type="text" value={agnosticName}
+                                                            onChange={e => setAgnosticName(e.target.value)}
+                                                            placeholder="char"
+                                                            style={{ width: 120, marginLeft: 6 }} />
+                                                    </label>
+                                                    <span style={{ fontSize: 11, color: '#aaa', marginLeft: 6 }}>e.g. word (all non-region classes become this one class)</span>
+                                                </div>
+                                            )}
                                             {classAgnostic && (
                                                 <RegionClassPicker classCounts={stats?.class_breakdown}
                                                     selected={regionClasses} onChange={setRegionClasses} />
