@@ -1645,6 +1645,26 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         else:
             line_regions = [(0, 0, gray.shape[1], gray.shape[0])]
 
+    # Model trained on the word box (cap -> word): find the word box (box-only
+    # detector, class e.g. "word") inside the region and read only that crop,
+    # the same crop the model was trained on. No word box = say so, do not guess.
+    if _value_meta(project_id).get("word_box_crops") and region_source == "yolo_plate":
+        rx, ry, rw, rh = line_regions[0]
+        word_boxes = _yolo_char_only_boxes(project_id, img) or []
+        inside = [b for b in word_boxes
+                  if rx <= b[0] + b[2] / 2 <= rx + rw and ry <= b[1] + b[3] / 2 <= ry + rh]
+        if not inside:
+            return {"text": "", "characters": [], "preview": None, "num_found": 0,
+                    "engine": "value", "detector": "yolo", "region_source": "word_box_not_found",
+                    "known_values": labels,
+                    "error": "Word box not found inside the region. Train the box-only (class-agnostic) detector first."}
+        wx, wy, ww, wh = max(inside, key=lambda b: b[2] * b[3])   # biggest word box in the region
+        mx, my = int(ww * 0.1), int(wh * 0.1)                     # same 10% margin as training
+        x1, y1 = max(0, wx - mx), max(0, wy - my)
+        x2, y2 = min(gray.shape[1], wx + ww + mx), min(gray.shape[0], wy + wh + my)
+        line_regions = [(x1, y1, x2 - x1, y2 - y1)]
+        region_source = "yolo_word_box"
+
     results, text_lines = [], []
     for (x, y, w, h) in line_regions:
         crop = gray[y:y + h, x:x + w]
