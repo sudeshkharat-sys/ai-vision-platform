@@ -182,6 +182,8 @@ class TrainValueRequest(BaseModel):
     ignore_classes: Optional[List[str]] = None
     # True = plain grayscale, exactly what the Android app does (no colour boost)
     plain_gray: bool = False
+    # True = whole-word training crops the word's own box inside the region (cap -> word)
+    word_box_crops: bool = False
 
 
 @router.post("/train-value/{project_id}")
@@ -207,7 +209,7 @@ async def start_value_training(
         learning_rate=req.learning_rate, val_ratio=req.val_ratio,
         synthetic_per_class=req.synthetic_per_class, focus_color=req.focus_color,
         region_classes=req.region_classes, ignore_classes=req.ignore_classes,
-        plain_gray=req.plain_gray,
+        plain_gray=req.plain_gray, word_box_crops=req.word_box_crops,
     )
     return {"task_id": task.id, "status": "queued"}
 

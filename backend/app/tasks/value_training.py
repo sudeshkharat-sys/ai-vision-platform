@@ -99,6 +99,24 @@ def _word_inside_region(anns, region, iw, ih, region_names=None):
     return None
 
 
+def _word_box_inside_region(anns, region, iw, ih, region_names=None):
+    """Same search as _word_inside_region, but returns the word's own box as
+    pixel (x1, y1, x2, y2) so training can crop just the word (like the
+    character reader crops one character). None when there is no such box."""
+    rx1, ry1, rx2, ry2 = region
+    names = region_names or _REGION_CLASS_NAMES
+    for ann in anns:
+        label = str(ann.get("class_name", "")).strip()
+        if len(label) <= 1 or label.lower() in names or not ann.get("bbox"):
+            continue
+        xc, yc, w, h = ann["bbox"]
+        cx, cy = xc * iw, yc * ih
+        if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
+            return (int((xc - w / 2) * iw), int((yc - h / 2) * ih),
+                    int((xc + w / 2) * iw), int((yc + h / 2) * ih))
+    return None
+
+
 def _direct_value_bbox(anns, region_names=None):
     """A single box drawn around the WHOLE badge and labeled with the
     value itself ("10", "11", "4", "6" -- not a single character) --
@@ -151,7 +169,7 @@ def _dedupe_char_boxes(chars, iou_thresh: float = 0.5):
 
 
 def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=None,
-                            region_names=None, plain_gray=False):
+                            region_names=None, plain_gray=False, word_box_crops=False):
     """Cut every annotated text line. Prefers the image's whole "plate"
     region box (stable width, immune to per-character detection noise)
     over the character-box-extent crop; falls back to the extent crop
@@ -183,8 +201,16 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
         word = _word_inside_region(anns, region_box, iw, ih, region_names) if region_box else None
         if word:
             rx1, ry1, rx2, ry2 = region_box
+            # word_box_crops: train on the word's own box (plus a small margin),
+            # not the whole region, so the model sees only "PETROL" / "DIESEL".
+            wb = _word_box_inside_region(anns, region_box, iw, ih, region_names) if word_box_crops else None
+            if wb:
+                mx, my = int((wb[2] - wb[0]) * 0.1), int((wb[3] - wb[1]) * 0.1)
+                rx1, ry1, rx2, ry2 = wb[0] - mx, wb[1] - my, wb[2] + mx, wb[3] + my
             x1, y1 = max(0, int(rx1)), max(0, int(ry1))
             x2, y2 = min(iw, int(rx2)), min(ih, int(ry2))
+            if x2 - x1 < 2 or y2 - y1 < 2:
+                continue
             crops.append((_normalize_line(gray_full[y1:y2, x1:x2]), word, img_row["id"]))
             if progress and ((idx + 1) % 5 == 0 or idx + 1 == total):
                 progress(idx + 1, total, len(crops))
@@ -267,7 +293,7 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
     return crops
 
 
-def _jitter_geometry(img_u8: np.ndarray, rng: random.Random) -> np.ndarray:
+def _jitter_geometry(img_u8: np.ndarray, rng: random.Random, max_angle: float = 6.0) -> np.ndarray:
     """Small random rotation/scale/translation of a real crop.
 
     A closed-vocabulary classifier trained on only a handful of real
@@ -279,7 +305,7 @@ def _jitter_geometry(img_u8: np.ndarray, rng: random.Random) -> np.ndarray:
     brightness/contrast/blur/noise/horizontal shift, never the crop's
     scale or rotation, so this fills that gap."""
     h, w = img_u8.shape
-    angle = rng.uniform(-6, 6)
+    angle = rng.uniform(-max_angle, max_angle)
     scale = rng.uniform(0.85, 1.15)
     tx = rng.uniform(-0.05, 0.05) * w
     ty = rng.uniform(-0.08, 0.08) * h
@@ -369,6 +395,7 @@ def train_value_model(
     region_classes: list = None,
     ignore_classes: list = None,
     plain_gray: bool = False,
+    word_box_crops: bool = False,
 ):
     """Train the whole-value classifier and export ocr_value.tflite +
     value_labels.txt. Classes = the distinct line texts actually labeled
@@ -414,7 +441,8 @@ def train_value_model(
     region_names = {str(c).strip().lower() for c in region_classes} if region_classes else None
     try:
         crops = _line_crops_for_project(img_rows, anns_by_image, progress, focus_color=focus_color,
-                                        region_names=region_names, plain_gray=plain_gray)
+                                        region_names=region_names, plain_gray=plain_gray,
+                                        word_box_crops=word_box_crops)
     except _StopRequested:
         return {"error": "Training stopped by you (while cutting the photos)."}
     by_value = defaultdict(list)
@@ -460,7 +488,8 @@ def train_value_model(
                 # training by keying on frame geometry alone instead of
                 # the digit shape, then fails on any new photo where the
                 # badge sits slightly differently in frame.
-                jittered = _jitter_geometry(im, rng)
+                # word crops: the word can be tilted a lot on a phone, so allow up to 25 degrees
+                jittered = _jitter_geometry(im, rng, max_angle=25.0 if word_box_crops else 6.0)
                 x_tr.append(_augment_line(jittered, rng).astype(np.float32) / 255.0)
                 y_tr.append(cls_index[value])
 
@@ -591,6 +620,7 @@ def train_value_model(
         "low_data_classes": low_data_classes,
         "focus_color": focus_color,
         "plain_gray": plain_gray,
+        "word_box_crops": word_box_crops,
         # which YOLO classes were the detector region / ignored (used when reading)
         "region_classes": region_classes,
         "ignore_classes": ignore_classes,

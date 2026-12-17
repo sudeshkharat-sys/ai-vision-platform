@@ -69,6 +69,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
     // (segment model's dot masks reconnected into glyphs, read by the cnn model)
     const [engine, setEngine]     = useState('cnn');
     const [ignoreClasses, setIgnoreClasses] = useState([]);   // classes left out of training
+    const [wordBoxCrops, setWordBoxCrops] = useState(false);   // whole word: train on the word box, not the whole region
     const [plainGray, setPlainGray] = useState(true);          // whole word: match the Android app's grayscale
     // Reading type: 'word' = whole-word classifier (value engine), 'char' = character engines
     const readingType = engine === 'value' ? 'word' : 'char';
@@ -191,6 +192,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     region_classes: regionPayload(regionClasses),
                     ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     plain_gray: plainGray,
+                    word_box_crops: wordBoxCrops,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
                 : engine === 'crnn'
@@ -478,6 +480,15 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 <span>
                                     <b>Match the Android app (plain grayscale)</b> — recommended when
                                     this model will run in a Flutter APK. Untick only to test in ai-vision.
+                                </span>
+                            </label>
+                            <label className="ocr-finetune-toggle" style={{ flexBasis: '100%' }}>
+                                <input type="checkbox" checked={wordBoxCrops} disabled={running}
+                                    onChange={e => setWordBoxCrops(e.target.checked)} />
+                                <span>
+                                    <b>Train on the word box (cap → word)</b> — crops only the Petrol / Diesel box
+                                    inside the cap, not the whole cap, and tilts it up to 25°. The app must then
+                                    also find the word box and crop it before reading.
                                 </span>
                             </label>
                         </div>
