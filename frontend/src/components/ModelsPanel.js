@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import { Eye, Leaf, Target, X, RefreshCw, Brain, HardDrive, TrendingUp, Calendar, Download, RotateCcw, Info, Check, Circle } from 'lucide-react';
+import { Eye, Leaf, Target, X, RefreshCw, Brain, HardDrive, TrendingUp, Calendar, Download, RotateCcw, Info, Check, Circle, Type, Layers } from 'lucide-react';
 import './ModelsPanel.css';
 import logoImg from '../logo.png';
 
@@ -109,7 +109,6 @@ function MetricPill({ label, value, color }) {
    Model Card
    ───────────────────────────────────────────────────────────────── */
 function ModelCard({ type, data, onTrain, onDownload, downloading }) {
-    const isSeed = type === 'seed';
     const config = {
         seed: {
             label: 'Seed Model',
@@ -128,6 +127,42 @@ function ModelCard({ type, data, onTrain, onDownload, downloading }) {
             light: 'rgba(184,16,46,0.08)',
             sparkColor: '#b8102e',
             trainLabel: <><Target size={14} /> Train Main Model</>,
+        },
+        seg_seed: {
+            label: 'Segment Seed',
+            desc: 'Fast bootstrap mask model trained on a small hand-annotated batch',
+            icon: <Leaf size={20} />,
+            accent: ['#7c3aed', '#a78bfa'],
+            light: 'rgba(124,58,237,0.08)',
+            sparkColor: '#7c3aed',
+            trainLabel: <><Leaf size={14} /> Train Segment Seed</>,
+        },
+        seg_main: {
+            label: 'Segment Main',
+            desc: 'Full-accuracy mask model for production segmentation',
+            icon: <Target size={20} />,
+            accent: ['#5b21b6', '#7c3aed'],
+            light: 'rgba(91,33,182,0.08)',
+            sparkColor: '#5b21b6',
+            trainLabel: <><Target size={14} /> Train Segment Main</>,
+        },
+        char_only: {
+            label: 'Char-Only (Class-Agnostic)',
+            desc: 'Localization-only detector -- finds character boxes without guessing identity, for tight/touching engraved text',
+            icon: <Leaf size={20} />,
+            accent: ['#0891b2', '#22d3ee'],
+            light: 'rgba(8,145,178,0.08)',
+            sparkColor: '#0891b2',
+            trainLabel: <><Leaf size={14} /> Train Seed (Class-Agnostic)</>,
+        },
+        classifier: {
+            label: 'Classifier',
+            desc: 'Classifies a cropped region (or whole image) into your classes, e.g. full / cut / no cover',
+            icon: <Layers size={20} />,
+            accent: ['#059669', '#34d399'],
+            light: 'rgba(5,150,105,0.08)',
+            sparkColor: '#059669',
+            trainLabel: <><Layers size={14} /> Train Classifier</>,
         },
     }[type];
 
@@ -186,6 +221,18 @@ function ModelCard({ type, data, onTrain, onDownload, downloading }) {
                     </div>
 
                     {/* Metrics grid */}
+                    {type === 'classifier' ? (
+                        <div className="mp-metrics">
+                            <MetricPill
+                                label="Val accuracy"
+                                value={data.meta?.val_accuracy != null ? pct(data.meta.val_accuracy) : '—'}
+                                color={mapColor(data.meta?.val_accuracy)}
+                            />
+                            <MetricPill label="Classes" value={data.meta?.classes?.length ?? '—'} color="#94a3b8" />
+                            <MetricPill label="Detector" value={data.meta?.mode === 'whole' ? 'none' : (data.meta?.detector || '—')} color="#94a3b8" />
+                            <MetricPill label="File size" value={fmtSize(data.file_size_mb)} color="#94a3b8" />
+                        </div>
+                    ) : (
                     <div className="mp-metrics">
                         <MetricPill
                             label="mAP@50"
@@ -208,6 +255,7 @@ function ModelCard({ type, data, onTrain, onDownload, downloading }) {
                             color="#94a3b8"
                         />
                     </div>
+                    )}
 
                     {/* Sparkline chart */}
                     {history.length >= 2 && (
@@ -242,7 +290,7 @@ function ModelCard({ type, data, onTrain, onDownload, downloading }) {
                 /* Not trained state */
                 <div className="mp-card-empty">
                     <div className="mp-card-empty-icon" style={{ color: config.accent[0] }}>
-                        {isSeed ? <Leaf size={36} /> : <Target size={36} />}
+                        {React.cloneElement(config.icon, { size: 36 })}
                     </div>
                     <p className="mp-card-empty-text">
                         No trained model yet.<br />
@@ -262,19 +310,186 @@ function ModelCard({ type, data, onTrain, onDownload, downloading }) {
 }
 
 /* ─────────────────────────────────────────────────────────────────
+   OCR Recognizer (CRNN) Card -- the seed/main cards above only ever
+   covered the YOLO detector; this project may also have a trained CRNN
+   line-reader (tflite + charset.txt + crnn_meta.json under ocr_crnn/),
+   which used to have no presence at all in this panel even though the
+   Download Model Pack button includes its files whenever they exist.
+   ───────────────────────────────────────────────────────────────── */
+function OcrRecognizerCard({ crnn, onDownload, downloading }) {
+    const exists = crnn?.has_model;
+    const meta = crnn?.meta || {};
+    const tfliteFile = crnn?.files?.crnn_tflite;
+
+    return (
+        <div className={`mp-card mp-ocr-card ${exists ? 'mp-card--trained' : 'mp-card--empty'}`}>
+            <div className="mp-card-bar" style={{ background: 'linear-gradient(135deg, #7c5cfc, #4c8bf5)' }} />
+            <div className="mp-card-header">
+                <div className="mp-card-icon" style={{ background: 'linear-gradient(135deg, #7c5cfc, #4c8bf5)' }}>
+                    <Type size={20} />
+                </div>
+                <div className="mp-card-title-wrap">
+                    <h3 className="mp-card-title">OCR Recognizer (CRNN)</h3>
+                    <p className="mp-card-desc">Reads the text inside boxes the detector finds</p>
+                </div>
+                <div className={`mp-card-status ${exists ? 'mp-card-status--ok' : 'mp-card-status--none'}`}>
+                    {exists ? <><Check size={14} /> Trained</> : <><Circle size={14} /> Not trained</>}
+                </div>
+            </div>
+
+            {exists ? (
+                <>
+                    <div className="mp-card-tags">
+                        <span className="mp-tag mp-tag--size">
+                            <HardDrive size={12} /> {tfliteFile?.size_kb != null ? `${tfliteFile.size_kb} KB` : '—'}
+                        </span>
+                        {tfliteFile?.modified_at && (
+                            <span className="mp-tag mp-tag--date">
+                                <Calendar size={12} /> {fmtDate(tfliteFile.modified_at)}
+                            </span>
+                        )}
+                    </div>
+                    <div className="mp-metrics">
+                        <MetricPill label="Line accuracy" value={pct(meta.line_accuracy)} color={mapColor(meta.line_accuracy)} />
+                        <MetricPill label="Char accuracy" value={pct(meta.char_accuracy)} color={mapColor(meta.char_accuracy)} />
+                    </div>
+                    <div className="mp-card-actions">
+                        <button
+                            className="mp-btn-download"
+                            onClick={() => onDownload('crnn_tflite', 'ocr_crnn.tflite')}
+                            disabled={downloading === 'crnn_tflite'}
+                        >
+                            {downloading === 'crnn_tflite'
+                                ? <><span className="mp-spinner" />Downloading…</>
+                                : <><Download size={14} /> Download .tflite</>
+                            }
+                        </button>
+                        <button
+                            className="mp-btn-download"
+                            onClick={() => onDownload('crnn_charset', 'charset.txt')}
+                            disabled={downloading === 'crnn_charset'}
+                        >
+                            {downloading === 'crnn_charset'
+                                ? <><span className="mp-spinner" />Downloading…</>
+                                : <><Download size={14} /> charset.txt</>
+                            }
+                        </button>
+                        <button
+                            className="mp-btn-download"
+                            onClick={() => onDownload('crnn_meta', 'crnn_meta.json')}
+                            disabled={downloading === 'crnn_meta'}
+                        >
+                            {downloading === 'crnn_meta'
+                                ? <><span className="mp-spinner" />Downloading…</>
+                                : <><Download size={14} /> meta.json</>
+                            }
+                        </button>
+                    </div>
+                </>
+            ) : (
+                <div className="mp-card-empty">
+                    <div className="mp-card-empty-icon" style={{ color: '#7c5cfc' }}>
+                        <Type size={36} />
+                    </div>
+                    <p className="mp-card-empty-text">
+                        No trained OCR recognizer yet.<br />
+                        <span>Train it from "Train OCR Model" in the sidebar.</span>
+                    </p>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/* Whole-word reader (value classifier): e.g. fuel cap -> PETROL / DIESEL */
+function WholeWordCard({ value, onDownload, downloading }) {
+    const exists = value?.has_model;
+    const meta = value?.meta || {};
+    const tfliteFile = value?.files?.value_tflite;
+    return (
+        <div className={`mp-card mp-ocr-card ${exists ? 'mp-card--trained' : 'mp-card--empty'}`}>
+            <div className="mp-card-bar" style={{ background: 'linear-gradient(135deg, #f59e0b, #ef4444)' }} />
+            <div className="mp-card-header">
+                <div className="mp-card-icon" style={{ background: 'linear-gradient(135deg, #f59e0b, #ef4444)' }}>
+                    <Type size={20} />
+                </div>
+                <div className="mp-card-title-wrap">
+                    <h3 className="mp-card-title">Whole-word Reader</h3>
+                    <p className="mp-card-desc">Picks one word for the whole detector box (e.g. petrol / diesel)</p>
+                </div>
+                <div className={`mp-card-status ${exists ? 'mp-card-status--ok' : 'mp-card-status--none'}`}>
+                    {exists ? <><Check size={14} /> Trained</> : <><Circle size={14} /> Not trained</>}
+                </div>
+            </div>
+            {exists ? (
+                <>
+                    <div className="mp-card-tags">
+                        <span className="mp-tag mp-tag--size">
+                            <HardDrive size={12} /> {tfliteFile?.size_kb != null ? `${tfliteFile.size_kb} KB` : '—'}
+                        </span>
+                        {tfliteFile?.modified_at && (
+                            <span className="mp-tag mp-tag--date">
+                                <Calendar size={12} /> {fmtDate(tfliteFile.modified_at)}
+                            </span>
+                        )}
+                    </div>
+                    <div className="mp-metrics">
+                        <MetricPill label="Accuracy" value={pct(meta.val_accuracy)} color={mapColor(meta.val_accuracy)} />
+                        <MetricPill label="Words" value={meta.classes?.length ?? '—'} color="#94a3b8" />
+                    </div>
+                    <div className="mp-card-actions">
+                        {[['value_tflite', 'ocr_value.tflite', '.tflite'],
+                          ['value_labels', 'value_labels.txt', 'labels.txt'],
+                          ['value_meta', 'value_meta.json', 'meta.json']].map(([key, file, label]) => (
+                            <button key={key} className="mp-btn-download"
+                                onClick={() => onDownload(key, file)} disabled={downloading === key}>
+                                {downloading === key
+                                    ? <><span className="mp-spinner" />Downloading…</>
+                                    : <><Download size={14} /> {label}</>}
+                            </button>
+                        ))}
+                    </div>
+                </>
+            ) : (
+                <div className="mp-card-empty">
+                    <p className="mp-card-empty-text">
+                        No whole-word model yet.<br />
+                        <span>Train it from "Train OCR Model" → Reading type: Whole word.</span>
+                    </p>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/* ─────────────────────────────────────────────────────────────────
    Main Panel
    ───────────────────────────────────────────────────────────────── */
 const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
     const [details, setDetails]     = useState(null);
+    const [ocrStatus, setOcrStatus] = useState(null);
+    const [valueStatus, setValueStatus] = useState(null);
     const [loading, setLoading]     = useState(true);
     const [error, setError]         = useState(null);
-    const [downloading, setDownloading] = useState(null); // 'seed' | 'main' | null
+    const [downloading, setDownloading] = useState(null); // 'seed' | 'main' | 'crnn_tflite' | 'crnn_charset' | 'crnn_meta' | null
+    const [downloadingPack, setDownloadingPack] = useState(false);
 
     const load = useCallback(() => {
         setLoading(true);
         setError(null);
-        axios.get(`${API_URL}/pipeline/model-details/${project.id}`)
-            .then(res => setDetails(res.data))
+        Promise.all([
+            axios.get(`${API_URL}/pipeline/model-details/${project.id}`),
+            // Whether a class detector even runs OCR isn't known here -- the
+            // status endpoint just reports what's on disk either way, same
+            // as how OcrTrainingPanel already reads it, so it's safe to call
+            // for a plain detection project too (comes back "not trained").
+            axios.get(`${API_URL}/ocr/model-status/${project.id}`).catch(() => null),
+        ])
+            .then(([detailsRes, ocrRes]) => {
+                setDetails(detailsRes.data);
+                setOcrStatus(ocrRes?.data?.crnn || null);
+                setValueStatus(ocrRes?.data?.value || null);
+            })
             .catch(() => setError('Could not load model details.'))
             .finally(() => setLoading(false));
     }, [project.id]);
@@ -303,6 +518,53 @@ const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
         }
     };
 
+    const handleDownloadPack = async () => {
+        setDownloadingPack(true);
+        try {
+            const res = await axios.get(
+                `${API_URL}/pipeline/download-model-pack/${project.id}`,
+                { responseType: 'blob' }
+            );
+            const disposition = res.headers?.['content-disposition'] || '';
+            const match = disposition.match(/filename="?([^"]+)"?/);
+            const filename = match ? match[1] : `${project.name.replace(/[^A-Za-z0-9]+/g, '_').toLowerCase()}.zip`;
+            const url  = URL.createObjectURL(new Blob([res.data]));
+            const link = document.createElement('a');
+            link.href     = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        } catch {
+            setError('Failed to download model pack -- train a detector and/or the OCR recognizer first.');
+        } finally {
+            setDownloadingPack(false);
+        }
+    };
+
+    const handleDownloadOcrFile = async (fileType, filename) => {
+        setDownloading(fileType);
+        try {
+            const res = await axios.get(
+                `${API_URL}/ocr/download/${project.id}/${fileType}`,
+                { responseType: 'blob' }
+            );
+            const url  = URL.createObjectURL(new Blob([res.data]));
+            const link = document.createElement('a');
+            link.href     = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        } catch {
+            setError(`Failed to download ${filename}.`);
+        } finally {
+            setDownloading(null);
+        }
+    };
+
     const handleTrain = (type) => {
         onClose();
         onGoToTrain(type);  // 'seed' | 'main'
@@ -322,6 +584,15 @@ const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
                         </div>
                     </div>
                     <div className="mp-header-actions">
+                        <button
+                            className="mp-btn-pack"
+                            onClick={handleDownloadPack}
+                            disabled={downloadingPack}
+                            title="Download detector weights + OCR recognizer files as one zip, ready to attach in the Flutter app builder"
+                        >
+                            <Download size={15} />
+                            {downloadingPack ? 'Packing…' : 'Download Model Pack'}
+                        </button>
                         <button className="mp-btn-refresh" onClick={load} title="Refresh">
                             <RefreshCw size={15} />
                         </button>
@@ -359,6 +630,44 @@ const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
                                 onDownload={handleDownload}
                                 downloading={downloading}
                             />
+                            <ModelCard
+                                type="seg_seed"
+                                data={details.seg_seed}
+                                onTrain={handleTrain}
+                                onDownload={handleDownload}
+                                downloading={downloading}
+                            />
+                            <ModelCard
+                                type="seg_main"
+                                data={details.seg_main}
+                                onTrain={handleTrain}
+                                onDownload={handleDownload}
+                                downloading={downloading}
+                            />
+                            <ModelCard
+                                type="char_only"
+                                data={details.char_only}
+                                onTrain={() => handleTrain('seed')}
+                                onDownload={handleDownload}
+                                downloading={downloading}
+                            />
+                            <ModelCard
+                                type="classifier"
+                                data={details.classifier}
+                                onTrain={handleTrain}
+                                onDownload={handleDownload}
+                                downloading={downloading}
+                            />
+                            <OcrRecognizerCard
+                                crnn={ocrStatus}
+                                onDownload={handleDownloadOcrFile}
+                                downloading={downloading}
+                            />
+                            <WholeWordCard
+                                value={valueStatus}
+                                onDownload={handleDownloadOcrFile}
+                                downloading={downloading}
+                            />
                         </div>
                     ) : null}
 
@@ -384,6 +693,15 @@ const ModelsPanel = ({ project, onClose, onGoToTrain }) => {
                                 <div>
                                     <strong>mAP@50 ≥ 70%</strong> is considered good. Aim for
                                     mAP@50-95 ≥ 50% for production use.
+                                </div>
+                            </div>
+                            <div className="mp-tip">
+                                <span className="mp-tip-icon"><Info size={14} /></span>
+                                <div>
+                                    <strong>Segment Seed/Main</strong> — the mask-outline
+                                    equivalents of Seed/Main, trained on annotations drawn with
+                                    the Segment tool. Segment auto-annotate uses Main over Seed
+                                    when both exist.
                                 </div>
                             </div>
                         </div>

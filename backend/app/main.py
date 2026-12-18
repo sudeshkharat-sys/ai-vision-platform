@@ -2,14 +2,21 @@ import os
 import sys
 from pathlib import Path
 
+from . import crash_logs
+crash_logs.setup("backend")  # crash + RAM/GPU logs in logs/
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
-from .database import init_db
-from .api import projects, images, annotations, pipeline, auth, videos
+from .database import init_db, async_session
+from .api import projects, images, annotations, pipeline, auth, videos, ocr, sequences, crop_cls, segments, testing, rectify, jobs
 from .config import settings
+from .models.training_job import TrainingJob
+from .models.video import Video
+from sqlalchemy import select, update
+from datetime import datetime
 
 
 def _find_frontend_build() -> Path | None:
@@ -26,9 +33,55 @@ def _find_frontend_build() -> Path | None:
     return None
 
 
+async def _purge_stale_tasks():
+    """On startup: purge queued Celery tasks and mark all pending/started DB jobs as failed.
+
+    Any tasks left in the broker from a previous session would otherwise run
+    silently in the background with no way to track or cancel them from the UI.
+    """
+    from .tasks.celery_app import celery_app
+
+    # If a Celery worker is alive (e.g. uvicorn --reload restarted only the backend),
+    # leave everything alone: purging the broker / failing 'started' jobs here would
+    # mark a training that is still running as failed and drop its queued work.
+    try:
+        if celery_app.control.inspect(timeout=1.5).ping():
+            return
+    except Exception:
+        pass
+
+    # 1. Purge all tasks waiting in the broker queue (not yet picked up by a worker)
+    try:
+        celery_app.control.purge()
+    except Exception:
+        pass
+
+    # 2. Mark every non-terminal DB job as failed so the UI shows a clean slate
+    try:
+        async with async_session() as session:
+            await session.execute(
+                update(TrainingJob)
+                .where(TrainingJob.status.in_(["pending", "started"]))
+                .values(
+                    status="failure",
+                    finished_at=datetime.utcnow(),
+                    result_meta={"error": "App restarted — task was purged"},
+                )
+            )
+            # Videos left mid-rotate / mid-extract by a restart: their task was purged, so
+            # nothing will ever finish them. Rotation never swaps the file until it is done,
+            # so the original is intact ('uploaded'); an extraction keeps its frames ('stopped').
+            await session.execute(update(Video).where(Video.status == "rotating").values(status="uploaded", task_id=None))
+            await session.execute(update(Video).where(Video.status == "extracting").values(status="stopped", task_id=None))
+            await session.commit()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    await _purge_stale_tasks()
     yield
 
 app = FastAPI(title="AI Vision Platform", lifespan=lifespan)
@@ -41,12 +94,32 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+
+@app.middleware("http")
+async def uploads_revalidate(request, call_next):
+    """Image files are rewritten in place (rotate, straighten), so browsers must
+    revalidate them (ETag / Last-Modified -> cheap 304) instead of showing a
+    stale cached copy next to labels that were already remapped."""
+    response = await call_next(request)
+    if request.url.path.startswith("/uploads/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(projects.router, prefix="/api/v1")
 app.include_router(images.router, prefix="/api/v1")
 app.include_router(annotations.router, prefix="/api/v1")
 app.include_router(pipeline.router, prefix="/api/v1")
 app.include_router(videos.router, prefix="/api/v1")
+app.include_router(ocr.router, prefix="/api/v1")
+app.include_router(sequences.router, prefix="/api/v1")
+app.include_router(crop_cls.router, prefix="/api/v1")
+app.include_router(segments.router, prefix="/api/v1")
+app.include_router(testing.router, prefix="/api/v1")
+app.include_router(rectify.router, prefix="/api/v1")
+app.include_router(jobs.router, prefix="/api/v1")
 
 app.mount("/uploads", StaticFiles(directory=str(settings.upload_dir)), name="uploads")
 

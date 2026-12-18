@@ -32,6 +32,7 @@ from typing import Dict
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -299,4 +300,88 @@ videos_table = create_dynamic_table(
         nullable=False,
         server_default=func.now(),
     ),
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Table: region_sequences
+# Ordered sets of regions (box/line) that a tracked object must pass through,
+# in order, to complete a "sequence" (e.g. a bulb visiting socket 1 -> 2 -> 3).
+# ─────────────────────────────────────────────────────────────────────────────
+region_sequences_table = create_dynamic_table(
+    "region_sequences",
+    Column("id", String(36), primary_key=True, default=lambda: str(uuid.uuid4())),
+    Column(
+        "project_id",
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column("name", String(255), nullable=False),
+    Column(
+        "mode",
+        String(20),
+        nullable=False,
+        server_default=text("'strict'"),
+        comment="strict | lenient",
+    ),
+    # JSONB: [{ order_index, label, region_type, region_coords, required_class }, ...]
+    Column("steps", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("overlap_threshold", Float, nullable=False, server_default=text("0.5")),
+    # Dimensions of the reference frame the regions were drawn against —
+    # lets a run detect a landscape/portrait mismatch against the actual
+    # video and auto-rotate frames to match before matching regions.
+    Column("ref_image_width", Integer, nullable=True),
+    Column("ref_image_height", Integer, nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Table: sequence_runs
+# One attempt at running a saved region_sequence against a video.
+# ─────────────────────────────────────────────────────────────────────────────
+sequence_runs_table = create_dynamic_table(
+    "sequence_runs",
+    Column("id", String(36), primary_key=True, default=lambda: str(uuid.uuid4())),
+    Column(
+        "sequence_id",
+        String(36),
+        ForeignKey("region_sequences.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column(
+        "video_id",
+        String(36),
+        ForeignKey("videos.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column(
+        "status",
+        String(20),
+        nullable=False,
+        server_default=text("'pending'"),
+        comment="pending | running | complete | failed | error",
+    ),
+    Column("current_step", Integer, nullable=False, server_default=text("0")),
+    Column("total_steps", Integer, nullable=False, server_default=text("0")),
+    Column("passed", Boolean, nullable=False, server_default=text("false")),
+    Column("step_events", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("error", String(1024), nullable=True),
+    Column("task_id", String(36), nullable=True),
+    Column("latest_frame_url", String(512), nullable=True),
+    Column("latest_frame_number", Integer, nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
 )

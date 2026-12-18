@@ -3,8 +3,9 @@ import axios from 'axios';
 import './ProjectList.css';
 
 import { API_URL } from '../config';
-import { FolderOpen, Tag, Plus, X, Trash2, AlertTriangle, ArrowRight, Calendar, Grid3X3, Sparkles } from 'lucide-react';
+import { FolderOpen, Tag, Plus, X, Trash2, AlertTriangle, ArrowRight, Calendar, Grid3X3, Sparkles, DatabaseZap, Copy, Wand2 } from 'lucide-react';
 import logoImg from '../logo.png';
+import TestingPanel from './TestingPanel';
 
 /* ── Per-project gradient palette ─────────────────────────────── */
 const CARD_PALETTES = [
@@ -46,8 +47,9 @@ function SkeletonCard() {
     );
 }
 
-/* ── Delete Confirmation Modal ───────────────────────────────── */
-function DeleteModal({ project, onConfirm, onCancel, deleting }) {
+/* ── Delete / Flush Confirmation Modal ───────────────────────── */
+function DeleteModal({ project, onConfirm, onFlush, onCancel, deleting }) {
+    const [keepModel, setKeepModel] = useState(true);
     const modalRef = useRef(null);
 
     // Close on Escape key
@@ -71,13 +73,44 @@ function DeleteModal({ project, onConfirm, onCancel, deleting }) {
                 </div>
 
                 {/* Text */}
-                <h2 className="pl-modal-title">Delete Project?</h2>
+                <h2 className="pl-modal-title">Manage Project Data</h2>
                 <p className="pl-modal-body">
-                    You're about to permanently delete{' '}
-                    <strong>"{project.name}"</strong>.
-                    <br /><br />
-                    This will remove <strong>all images, annotations, and training jobs</strong> associated with this project. This action{' '}
-                    <strong>cannot be undone</strong>.
+                    Choose what to do with <strong>"{project.name}"</strong>:
+                </p>
+
+                {/* Flush option */}
+                <div className="pl-modal-flush-section">
+                    <div className="pl-modal-option-title"><DatabaseZap size={15} /> Flush Data Only</div>
+                    <p className="pl-modal-option-desc">
+                        Deletes all images &amp; annotations but <strong>keeps the project</strong>. Frees up disk space without losing your setup.
+                    </p>
+                    <label className="pl-modal-checkbox">
+                        <input
+                            type="checkbox"
+                            checked={keepModel}
+                            onChange={e => setKeepModel(e.target.checked)}
+                            disabled={deleting}
+                        />
+                        Keep trained model weights (.pt files)
+                    </label>
+                    <button
+                        className="pl-modal-flush"
+                        onClick={() => onFlush(keepModel)}
+                        disabled={deleting}
+                    >
+                        {deleting
+                            ? <><span className="pl-btn-spinner" />Working…</>
+                            : <><DatabaseZap size={14} /> Flush Images &amp; Annotations</>
+                        }
+                    </button>
+                </div>
+
+                <div className="pl-modal-divider"><span>or</span></div>
+
+                {/* Delete option */}
+                <div className="pl-modal-option-title"><Trash2 size={15} /> Delete Entire Project</div>
+                <p className="pl-modal-option-desc">
+                    Permanently removes the project, all images, annotations, and model weights. <strong>Cannot be undone.</strong>
                 </p>
 
                 {/* Actions */}
@@ -106,7 +139,7 @@ function DeleteModal({ project, onConfirm, onCancel, deleting }) {
 }
 
 /* ── Project Card ─────────────────────────────────────────────── */
-function ProjectCard({ project, index, onClick, onDelete }) {
+function ProjectCard({ project, index, onClick, onDelete, onDuplicate, duplicating, onConvert, converting }) {
     const palette = CARD_PALETTES[index % CARD_PALETTES.length];
     const initials = project.name
         .split(' ')
@@ -121,6 +154,16 @@ function ProjectCard({ project, index, onClick, onDelete }) {
     const handleDeleteClick = (e) => {
         e.stopPropagation();  // Don't open the project
         onDelete(project);
+    };
+
+    const handleDuplicateClick = (e) => {
+        e.stopPropagation();  // Don't open the project
+        onDuplicate(project);
+    };
+
+    const handleConvertClick = (e) => {
+        e.stopPropagation();  // Don't open the project
+        onConvert(project);
     };
 
     return (
@@ -144,7 +187,12 @@ function ProjectCard({ project, index, onClick, onDelete }) {
 
             {/* Project name */}
             <div className="pl-card-body">
-                <h3 className="pl-card-name">{project.name}</h3>
+                <h3 className="pl-card-name">
+                    {project.name}
+                    {project.project_type === 'combined' && (
+                        <span className="pl-card-type-badge">DETECT+OCR+SEG</span>
+                    )}
+                </h3>
                 {project.description && (
                     <p className="pl-card-desc">{project.description}</p>
                 )}
@@ -191,15 +239,37 @@ function ProjectCard({ project, index, onClick, onDelete }) {
                     </span>
                 </div>
 
-                {/* Delete button — in footer, visible on card hover */}
-                <button
-                    className="pl-card-delete-btn"
-                    onClick={handleDeleteClick}
-                    title="Delete project"
-                    aria-label="Delete project"
-                >
-                    <Trash2 size={13} />
-                </button>
+                {/* Copy + Delete buttons — in footer, visible on card hover */}
+                <div className="pl-card-footer-actions">
+                    {project.project_type !== 'combined' && (
+                        <button
+                            className="pl-card-copy-btn"
+                            onClick={handleConvertClick}
+                            disabled={converting}
+                            title="Convert to Combined (Detect + OCR + Segment) -- keeps images/annotations"
+                            aria-label="Convert to Combined"
+                        >
+                            <Wand2 size={13} />
+                        </button>
+                    )}
+                    <button
+                        className="pl-card-copy-btn"
+                        onClick={handleDuplicateClick}
+                        disabled={duplicating}
+                        title="Copy project (images + labels, no trained models) -- edit labels without touching the original"
+                        aria-label="Copy project"
+                    >
+                        <Copy size={13} />
+                    </button>
+                    <button
+                        className="pl-card-delete-btn"
+                        onClick={handleDeleteClick}
+                        title="Delete project"
+                        aria-label="Delete project"
+                    >
+                        <Trash2 size={13} />
+                    </button>
+                </div>
             </div>
 
             {/* Hover glow overlay */}
@@ -223,6 +293,9 @@ const ProjectList = ({ onProjectSelect, user }) => {
     const [deleting, setDeleting]           = useState(false);
     const [deletedIds, setDeletedIds]       = useState(new Set()); // for fade-out animation
 
+    // Duplicate state
+    const [duplicatingId, setDuplicatingId] = useState(null); // project id currently being copied
+
     useEffect(() => {
         if (!user) return;
         setLoading(true);
@@ -238,7 +311,8 @@ const ProjectList = ({ onProjectSelect, user }) => {
         setCreating(true);
         axios.post(`${API_URL}/projects`, {
             name: newName.trim(),
-            classes: newClasses.split(',').map(c => c.trim()).filter(Boolean)
+            classes: newClasses.split(',').map(c => c.trim()).filter(Boolean),
+            project_type: 'combined',
         })
             .then(res => {
                 setProjects(prev => [...prev, res.data]);
@@ -282,6 +356,57 @@ const ProjectList = ({ onProjectSelect, user }) => {
         if (!deleting) setDeleteTarget(null);
     };
 
+    /* ── Duplicate handler ───────────────────────────────────── */
+    // Copies images + annotations + classes into a brand new project so
+    // labels can be edited/renamed/deleted there without touching the
+    // original while it's in use. Trained models are deliberately not
+    // copied -- the new project starts untrained (see backend endpoint).
+    const handleDuplicate = async (project) => {
+        setDuplicatingId(project.id);
+        try {
+            const res = await axios.post(`${API_URL}/projects/${project.id}/duplicate`);
+            setProjects(prev => [...prev, res.data]);
+        } catch {
+            setError(`Failed to copy "${project.name}". Please try again.`);
+        } finally {
+            setDuplicatingId(null);
+        }
+    };
+
+    // Converts an older 'detection'-only project to 'combined' so it gets
+    // the OCR + Segment tools too, without losing its images/annotations.
+    const [convertingId, setConvertingId] = useState(null);
+    const handleConvertToCombined = async (project) => {
+        setConvertingId(project.id);
+        try {
+            const res = await axios.patch(`${API_URL}/projects/${project.id}`, { project_type: 'combined' });
+            setProjects(prev => prev.map(p => p.id === project.id ? res.data : p));
+        } catch {
+            setError(`Failed to convert "${project.name}" to combined. Please try again.`);
+        } finally {
+            setConvertingId(null);
+        }
+    };
+
+    const handleFlushConfirm = async (keepModel) => {
+        if (!deleteTarget) return;
+        setDeleting(true);
+        try {
+            await axios.post(`${API_URL}/projects/${deleteTarget.id}/flush?keep_model=${keepModel}`);
+            setDeleteTarget(null);
+            // Refresh project list to reflect updated stats
+            const res = await axios.get(`${API_URL}/projects`);
+            setProjects(res.data);
+        } catch {
+            setError(`Failed to flush data for "${deleteTarget.name}". Please try again.`);
+            setDeleteTarget(null);
+        } finally {
+            setDeleting(false);
+        }
+    };
+
+    const [dashTab, setDashTab] = useState('training');   // 'training' | 'testing'
+
     const firstName = user?.name?.split(' ')[0] || 'there';
     const totalClasses = projects.reduce((s, p) => s + (p.classes?.length || 0), 0);
 
@@ -293,6 +418,7 @@ const ProjectList = ({ onProjectSelect, user }) => {
                 <DeleteModal
                     project={deleteTarget}
                     onConfirm={handleDeleteConfirm}
+                    onFlush={handleFlushConfirm}
                     onCancel={handleDeleteCancel}
                     deleting={deleting}
                 />
@@ -345,6 +471,19 @@ const ProjectList = ({ onProjectSelect, user }) => {
             {/* ── Body ─────────────────────────────────────────── */}
             <div className="pl-body">
 
+                <div className="pl-tabs" style={{ display: 'flex', gap: 8, borderBottom: '1px solid #e5e5e5' }}>
+                    {[['training', 'Training panel'], ['testing', 'Testing panel']].map(([k, label]) => (
+                        <button key={k} onClick={() => setDashTab(k)} style={{
+                            background: 'none', border: 0, padding: '10px 20px', fontSize: 14, fontWeight: 700, cursor: 'pointer',
+                            color: dashTab === k ? '#dc143c' : '#888',
+                            borderBottom: dashTab === k ? '3px solid #dc143c' : '3px solid transparent',
+                        }}>{label}</button>
+                    ))}
+                </div>
+
+                {dashTab === 'testing' && <TestingPanel projects={projects} />}
+
+                {dashTab === 'training' && <>
                 {/* Error banner */}
                 {error && (
                     <div className="pl-error">
@@ -383,7 +522,7 @@ const ProjectList = ({ onProjectSelect, user }) => {
                                     value={newClasses}
                                     onChange={e => setNewClasses(e.target.value)}
                                     onKeyDown={handleKeyDown}
-                                    placeholder="e.g. car, truck, bus, person"
+                                    placeholder="Leave empty to auto-fill 0-9 and A-Z"
                                 />
                             </div>
                             <div className="pl-create-actions">
@@ -442,12 +581,17 @@ const ProjectList = ({ onProjectSelect, user }) => {
                                         index={i}
                                         onClick={() => onProjectSelect(p)}
                                         onDelete={handleDeleteRequest}
+                                        onDuplicate={handleDuplicate}
+                                        duplicating={duplicatingId === p.id}
+                                        onConvert={handleConvertToCombined}
+                                        converting={convertingId === p.id}
                                     />
                                 </div>
                             ))}
                         </div>
                     </>
                 )}
+                </>}
             </div>
         </div>
     );

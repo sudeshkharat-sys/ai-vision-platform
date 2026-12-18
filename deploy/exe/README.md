@@ -88,7 +88,7 @@ On **first launch** the launcher will:
 4. Start Redis
 5. Start the FastAPI backend (with the React UI embedded)
 6. Start the Celery worker
-7. Open your browser at `http://localhost:8000`
+7. Open your browser at `http://localhost:8005`
 
 On subsequent launches steps 2–3 are skipped (database already exists).
 
@@ -100,9 +100,9 @@ On subsequent launches steps 2–3 are skipped (database already exists).
 
 ```ini
 [aivision]
-postgres_port = 5432
-redis_port = 6379
-api_port = 8000
+postgres_port = 5442
+redis_port = 6389
+api_port = 8005
 db_name = ai_vision
 db_user = aivision
 db_password = aivision_local_pass
@@ -143,3 +143,18 @@ The launcher prints a verification report on every start. To skip it:
 ```ini
 skip_cuda_check = true
 ```
+
+---
+
+## Update an existing install (keeps your data)
+
+Run from `deploy\exe` (close AIVision first):
+
+```cmd
+update.bat "E:\AIVision-App\AIVision"
+```
+
+It builds the new version in a temporary folder, backs up the current program
+files, then replaces only `aivision.exe` and `_internal`. Your `data`, `logs` and
+`aivision.cfg` are never touched. Do **not** run `build.bat` straight into a folder
+that holds your data: PyInstaller empties its output folder (build.bat refuses to).

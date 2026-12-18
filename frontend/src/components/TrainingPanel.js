@@ -1,10 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
+import ClassPicker from './ClassPicker';
+import SegmentPicker, { segmentPayload } from './SegmentPicker';
+import EpochRecommendation from './EpochRecommendation';
+import RegionClassPicker, { useRegionClasses, regionPayload } from './RegionClassPicker';
+import AugmentationSettings, { useAug, augPayload } from './AugmentationSettings';
 import {
     LineChart, Line, XAxis, YAxis, CartesianGrid,
     Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
-import { Rocket, X, RefreshCw, Download, Inbox, Info, Square, ChevronLeft, Copy, Play } from 'lucide-react';
+import { Rocket, X, RefreshCw, Download, Inbox, Info, Square, ChevronLeft, Copy, Play, Upload } from 'lucide-react';
 import { YOLO_MODEL_GROUPS, DEFAULT_SEED_MODEL } from '../constants/yoloModels';
 import './TrainingPanel.css';
 import logoImg from '../logo.png';
@@ -193,15 +198,49 @@ const TrainingPanel = ({ project, onClose }) => {
     const [imgsz, setImgsz]             = useState(640);
     const [batch, setBatch]             = useState(-1);
     const [preprocess, setPreprocess]   = useState(true);
+    const [aug, setAug] = useAug({ copyPaste: 0.05 });
+    const [classAgnostic, setClassAgnostic] = useState(false);
+    const [agnosticName, setAgnosticName] = useState('char');
+    const [trainClasses, setTrainClasses] = useState([]);   // [] = all classes
+    const [segmentNames, setSegmentNames] = useState([]);   // [] = no data-segment filter
+    const [regionClasses, setRegionClasses] = useRegionClasses(stats?.class_breakdown);
     const [clahePreview, setClahePreview] = useState(null);   // { original, enhanced, filename }
     const [previewLoading, setPreviewLoading] = useState(false);
+    const [modelSource, setModelSource] = useState('yolo');   // 'yolo' | 'upload'
+    const [customWeights, setCustomWeights] = useState([]);
+    const [selectedWeight, setSelectedWeight] = useState('');
+    const [uploadFile, setUploadFile]   = useState(null);
+    const [uploading, setUploading]     = useState(false);
+    const [uploadError, setUploadError] = useState('');
+    const uploadInputRef = useRef(null);
 
-    const logsEndRef = useRef(null);
-    const pollRef    = useRef({});
-    const jobsRef    = useRef(jobs);
-    const queueRef   = useRef([]);
+    const logsEndRef     = useRef(null);
+    const pollRef        = useRef({});
+    const jobsRef        = useRef(jobs);
+    const queueRef       = useRef([]);
+    const autoRemoveRef  = useRef({});
 
     useEffect(() => { jobsRef.current = jobs; }, [jobs]);
+
+    // Auto-remove failed/stopped/no-worker jobs after 4 s
+    useEffect(() => {
+        const TERMINAL = ['FAILURE', 'REVOKED', 'NO_WORKER'];
+        jobs.forEach(j => {
+            if (TERMINAL.includes(j.status) && !autoRemoveRef.current[j.id]) {
+                autoRemoveRef.current[j.id] = setTimeout(() => {
+                    delete autoRemoveRef.current[j.id];
+                    setJobs(prev => prev.filter(jj => jj.id !== j.id));
+                    if (j.taskId) axios.delete(`${API_URL}/pipeline/jobs/${j.taskId}`).catch(() => {});
+                }, 4000);
+            }
+        });
+        Object.keys(autoRemoveRef.current).forEach(id => {
+            if (!jobs.find(j => String(j.id) === id)) {
+                clearTimeout(autoRemoveRef.current[id]);
+                delete autoRemoveRef.current[id];
+            }
+        });
+    }, [jobs]);
 
     // ── Stats ─────────────────────────────────────────
     const loadStats = useCallback(() => {
@@ -221,12 +260,45 @@ const TrainingPanel = ({ project, onClose }) => {
             .finally(() => setPreviewLoading(false));
     }, [project.id]);
 
+    // ── Custom weights ────────────────────────────────
+    const loadCustomWeights = useCallback(() => {
+        axios.get(`${API_URL}/pipeline/custom-weights/${project.id}`)
+            .then(res => {
+                setCustomWeights(res.data.weights || []);
+                if (res.data.weights?.length && !selectedWeight) {
+                    setSelectedWeight(res.data.weights[res.data.weights.length - 1]);
+                    setModelSource('upload');
+                }
+            })
+            .catch(() => {});
+    }, [project.id, selectedWeight]);
+
+    const handleUploadWeight = async () => {
+        if (!uploadFile) return;
+        setUploading(true);
+        setUploadError('');
+        const form = new FormData();
+        form.append('file', uploadFile);
+        try {
+            await axios.post(`${API_URL}/pipeline/upload-weights/${project.id}`, form, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+            });
+            setUploadFile(null);
+            if (uploadInputRef.current) uploadInputRef.current.value = '';
+            loadCustomWeights();
+        } catch (err) {
+            setUploadError(err.response?.data?.detail || 'Upload failed.');
+        } finally {
+            setUploading(false);
+        }
+    };
+
     // ── Load persisted jobs from DB on mount ──────────
     const loadPersistedJobs = useCallback((resumePollingFn) => {
         axios.get(`${API_URL}/pipeline/jobs/${project.id}?job_type=seed_training`)
             .then(async res => {
                 if (!res.data.length) return;
-                const DB_STATUS = { pending: 'PENDING', started: 'STARTED', success: 'SUCCESS', failure: 'FAILURE' };
+                const DB_STATUS = { pending: 'PENDING', started: 'STARTED', success: 'SUCCESS', failure: 'FAILURE', revoked: 'REVOKED' };
                 const loaded = res.data.map(j => ({
                     id: j.id,
                     taskId: j.id,
@@ -303,6 +375,7 @@ const TrainingPanel = ({ project, onClose }) => {
 
     useEffect(() => {
         loadStats();
+        loadCustomWeights();
         // Pass startPolling via argument to avoid stale-closure dependency issues
         loadPersistedJobs(startPolling);
         const polls = pollRef.current;
@@ -339,6 +412,8 @@ const TrainingPanel = ({ project, onClose }) => {
                         if (pendingTicks >= NO_WORKER_TICKS) {
                             clearInterval(pollRef.current[taskId]);
                             delete pollRef.current[taskId];
+                            // Auto-revoke stuck task from Celery
+                            axios.post(`${API_URL}/pipeline/cancel/${taskId}`).catch(() => {});
                             newLogs = [...newLogs,
                                 '❌  No Celery worker detected after 45s.',
                                 '👉  Start a worker — see instructions below.'];
@@ -433,6 +508,12 @@ const TrainingPanel = ({ project, onClose }) => {
             const res = await axios.post(`${API_URL}/pipeline/train-seed/${next.projectId}`, {
                 model_name: next.modelName, epochs: next.epochs, preprocess: next.preprocess,
                 imgsz: next.imgsz, batch: next.batch,
+                class_agnostic: !!next.classAgnostic,
+                train_classes: next.trainClasses?.length ? next.trainClasses : null,
+                ...segmentPayload(next.segmentNames),
+                ...(next.classAgnostic ? { region_classes: regionPayload(next.regionClasses), agnostic_name: next.agnosticName || 'char' } : {}),
+                ...augPayload(next.aug),
+                ...(next.customWeights ? { custom_weights: next.customWeights } : {}),
             });
             const taskId = res.data.task_id;
             const logs = [`📋  Task ID: ${taskId}`, '⏳  Waiting for worker…'];
@@ -456,22 +537,31 @@ const TrainingPanel = ({ project, onClose }) => {
         }
     }, [startPolling]);
 
-    // ── Stop running job ──────────────────────────────
-    const handleStop = async () => {
-        const job = activeJob || jobs.find(j => j.status === 'PENDING' || j.status === 'STARTED');
-        if (!job?.taskId) return;
+    // ── Remove job from UI + DB ───────────────────────
+    const removeJob = useCallback((job) => {
+        setJobs(prev => prev.filter(j => j.id !== job.id));
+        if (job.taskId) axios.delete(`${API_URL}/pipeline/jobs/${job.taskId}`).catch(() => {});
+    }, []);
+
+    const clearFailedJobs = useCallback(() => {
+        const failed = jobsRef.current.filter(j => ['FAILURE','REVOKED','NO_WORKER'].includes(j.status));
+        failed.forEach(j => { if (j.taskId) axios.delete(`${API_URL}/pipeline/jobs/${j.taskId}`).catch(() => {}); });
+        setJobs(prev => prev.filter(j => !['FAILURE','REVOKED','NO_WORKER'].includes(j.status)));
+    }, []);
+
+    // ── Force stop all running/queued jobs ────────────────────────
+    const handleForceStopAll = async () => {
         try {
-            await axios.post(`${API_URL}/pipeline/cancel/${job.taskId}`);
-        } catch { /* ignore network errors — UI update is local */ }
-        if (pollRef.current[job.taskId]) {
-            clearInterval(pollRef.current[job.taskId]);
-            delete pollRef.current[job.taskId];
-        }
+            await axios.post(`${API_URL}/pipeline/force-stop-all/${project.id}`);
+        } catch { /* ignore network errors */ }
+        Object.values(pollRef.current).forEach(clearInterval);
+        pollRef.current = {};
         setJobs(prev => prev.map(j =>
-            j.taskId === job.taskId
-                ? { ...j, status: 'REVOKED', logs: [...j.logs, '🛑  Stopped by user.'] }
+            (j.status === 'PENDING' || j.status === 'STARTED' || j.status === 'QUEUED')
+                ? { ...j, status: 'REVOKED', logs: [...j.logs, '🛑  Force stopped by user.'] }
                 : j
         ));
+        queueRef.current = [];
     };
 
     // ── Launch training ────────────────────────────────
@@ -479,13 +569,15 @@ const TrainingPanel = ({ project, onClose }) => {
         setLaunching(true);
         setView('jobs');
 
+        const activeModelName = modelSource === 'upload' ? selectedWeight : selectedModel;
+
         if (runningCount() >= MAX_PARALLEL) {
             const placeholder = {
                 id: Date.now(), taskId: null, status: 'QUEUED',
                 logs: ['📋  Job queued — waiting for a free slot…'],
                 epochMeta: null, result: null, error: null, startedAt: new Date(),
             };
-            queueRef.current.push({ jobId: placeholder.id, projectId: project.id, modelName: selectedModel, epochs, preprocess, imgsz, batch });
+            queueRef.current.push({ jobId: placeholder.id, projectId: project.id, modelName: activeModelName, epochs, preprocess, imgsz, batch, customWeights: modelSource === 'upload' ? selectedWeight : null, aug: { ...aug }, classAgnostic, agnosticName, trainClasses, regionClasses, segmentNames });
             setJobs(prev => [...prev, placeholder]);
             setActiveJobId(placeholder.id);
             setLaunching(false);
@@ -495,6 +587,12 @@ const TrainingPanel = ({ project, onClose }) => {
         try {
             const res = await axios.post(`${API_URL}/pipeline/train-seed/${project.id}`, {
                 model_name: selectedModel, epochs, preprocess, imgsz, batch,
+                class_agnostic: classAgnostic,
+                train_classes: trainClasses.length ? trainClasses : null,
+                ...segmentPayload(segmentNames),
+                ...(classAgnostic ? { region_classes: regionPayload(regionClasses), agnostic_name: agnosticName || 'char' } : {}),
+                ...augPayload(aug),
+                ...(modelSource === 'upload' && selectedWeight ? { custom_weights: selectedWeight } : {}),
             });
             const taskId = res.data.task_id;
             const job = makeJob(taskId);
@@ -503,7 +601,7 @@ const TrainingPanel = ({ project, onClose }) => {
             // Persist to DB so jobs survive page reload
             axios.post(`${API_URL}/pipeline/jobs`, {
                 task_id: taskId, project_id: project.id, job_type: 'seed_training',
-                result_meta: { logs: job.logs, startedAt: job.startedAt.toISOString(), modelName: selectedModel },
+                result_meta: { logs: job.logs, startedAt: job.startedAt.toISOString(), modelName: activeModelName },
             }).catch(() => {});
             startPolling(taskId);
         } catch {
@@ -628,24 +726,105 @@ const TrainingPanel = ({ project, onClose }) => {
                             <section className="tp-section">
                                 <p className="tp-section-title">Training Config</p>
 
-                                {/* ── Model selector ── */}
+                                {/* ── Model source tabs ── */}
                                 <div className="tp-model-row">
-                                    <label className="tp-model-label">YOLO Architecture</label>
-                                    <select
-                                        className="tp-model-select"
-                                        value={selectedModel}
-                                        onChange={e => setSelectedModel(e.target.value)}
-                                    >
-                                        {YOLO_MODEL_GROUPS.map(group => (
-                                            <optgroup key={group.family} label={`${group.family}${group.note ? ` (${group.note})` : ''}`}>
-                                                {group.models.map(m => (
-                                                    <option key={m.value} value={m.value}>
-                                                        {m.label}  [{m.params}]
-                                                    </option>
-                                                ))}
-                                            </optgroup>
-                                        ))}
-                                    </select>
+                                    <label className="tp-model-label">Starting Weights</label>
+                                    <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setModelSource('yolo')}
+                                            style={{
+                                                padding: '4px 12px', fontSize: 12, borderRadius: 6, cursor: 'pointer', border: '1px solid',
+                                                background: modelSource === 'yolo' ? '#dc143c' : 'transparent',
+                                                color: modelSource === 'yolo' ? '#fff' : '#666',
+                                                borderColor: modelSource === 'yolo' ? '#dc143c' : '#d1d5db',
+                                            }}
+                                        >Pretrained YOLO</button>
+                                        <button
+                                            type="button"
+                                            onClick={() => { setModelSource('upload'); loadCustomWeights(); }}
+                                            style={{
+                                                padding: '4px 12px', fontSize: 12, borderRadius: 6, cursor: 'pointer', border: '1px solid',
+                                                background: modelSource === 'upload' ? '#dc143c' : 'transparent',
+                                                color: modelSource === 'upload' ? '#fff' : '#666',
+                                                borderColor: modelSource === 'upload' ? '#dc143c' : '#d1d5db',
+                                                display: 'flex', alignItems: 'center', gap: 4,
+                                            }}
+                                        ><Upload size={12} /> Upload .pt</button>
+                                    </div>
+
+                                    {modelSource === 'yolo' && (
+                                        <select
+                                            className="tp-model-select"
+                                            value={selectedModel}
+                                            onChange={e => setSelectedModel(e.target.value)}
+                                        >
+                                            {YOLO_MODEL_GROUPS.map(group => (
+                                                <optgroup key={group.family} label={`${group.family}${group.note ? ` (${group.note})` : ''}`}>
+                                                    {group.models.map(m => (
+                                                        <option key={m.value} value={m.value}>
+                                                            {m.label}  [{m.params}]
+                                                        </option>
+                                                    ))}
+                                                </optgroup>
+                                            ))}
+                                        </select>
+                                    )}
+
+                                    {modelSource === 'upload' && (
+                                        <div style={{ border: '1px solid #e5e5e5', borderRadius: 8, padding: 12 }}>
+                                            {/* Upload area */}
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                                                <input
+                                                    ref={uploadInputRef}
+                                                    type="file"
+                                                    accept=".pt"
+                                                    style={{ display: 'none' }}
+                                                    onChange={e => { setUploadFile(e.target.files[0] || null); setUploadError(''); }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => uploadInputRef.current?.click()}
+                                                    style={{ padding: '5px 12px', fontSize: 12, borderRadius: 6, cursor: 'pointer', border: '1px solid #d1d5db', background: '#f9fafb', color: '#374151' }}
+                                                >Choose .pt file</button>
+                                                <span style={{ fontSize: 12, color: '#666', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {uploadFile ? uploadFile.name : 'No file chosen'}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleUploadWeight}
+                                                    disabled={!uploadFile || uploading}
+                                                    style={{ padding: '5px 12px', fontSize: 12, borderRadius: 6, cursor: uploadFile && !uploading ? 'pointer' : 'not-allowed', border: 'none', background: uploadFile && !uploading ? '#dc143c' : '#e5e5e5', color: uploadFile && !uploading ? '#fff' : '#999' }}
+                                                >{uploading ? 'Uploading…' : 'Upload'}</button>
+                                            </div>
+                                            {uploadError && <p style={{ fontSize: 12, color: '#dc2626', marginBottom: 8 }}>{uploadError}</p>}
+
+                                            {/* Uploaded weights list */}
+                                            {customWeights.length === 0 ? (
+                                                <p style={{ fontSize: 12, color: '#999' }}>No uploaded models yet. Upload a .pt file above.</p>
+                                            ) : (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                                    <p style={{ fontSize: 11, color: '#666', marginBottom: 4 }}>Select model to use:</p>
+                                                    {customWeights.map(w => (
+                                                        <label key={w} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', padding: '4px 8px', borderRadius: 6, background: selectedWeight === w ? '#fff1f2' : 'transparent', border: `1px solid ${selectedWeight === w ? '#dc143c' : 'transparent'}` }}>
+                                                            <input
+                                                                type="radio"
+                                                                name="customWeight"
+                                                                value={w}
+                                                                checked={selectedWeight === w}
+                                                                onChange={() => setSelectedWeight(w)}
+                                                                style={{ accentColor: '#dc143c' }}
+                                                            />
+                                                            <span style={{ fontSize: 12, color: '#374151' }}>{w}</span>
+                                                        </label>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            {!selectedWeight && customWeights.length > 0 && (
+                                                <p style={{ fontSize: 12, color: '#d97706', marginTop: 6 }}>Select a model to use for training.</p>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* ── Epochs ── */}
@@ -663,6 +842,8 @@ const TrainingPanel = ({ project, onClose }) => {
                                         />
                                         <span className="tp-epochs-val">{epochs}</span>
                                     </div>
+                                    <EpochRecommendation projectId={project.id} kind="seed" images={stats?.annotated_images}
+                                        batch={batch} segmentNames={segmentNames} epochs={epochs} onUse={setEpochs} />
                                 </div>
 
                                 {/* ── Image Size ── */}
@@ -777,6 +958,39 @@ const TrainingPanel = ({ project, onClose }) => {
                                         Preprocessing disabled — raw images will be used as-is. Detection of subtle brightness-based defects may be less accurate.
                                     </div>
                                 )}
+
+                                {/* ── Augmentation Settings ── */}
+                                <SegmentPicker projectId={project.id} selected={segmentNames} onChange={setSegmentNames} />
+                                <ClassPicker classCounts={stats?.class_breakdown} selected={trainClasses} onChange={setTrainClasses} />
+
+                                {/* ── Detector mode ── */}
+                                            <p style={{ fontSize: 11, fontWeight: 600, color: '#888', margin: '0 0 8px', textTransform: 'uppercase', letterSpacing: 0.5 }}>Detector mode</p>
+                                            <div style={{ marginBottom: 14 }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#555', cursor: 'pointer' }}>
+                                                    <input type="checkbox" checked={classAgnostic}
+                                                        onChange={e => setClassAgnostic(e.target.checked)} />
+                                                    Class-agnostic (box-only) detector
+                                                    <span title="Trains a SEPARATE detector (seed_char_only_best.pt) that only finds character boxes, without trying to identify WHICH character each one is. On tightly-spaced or touching engraved characters, this tends to find tighter/more complete boxes than the normal per-character detector, because it only has one job instead of two. Character identity still comes from the CRNN/value classifier/CNN reading the boxes it finds. Does not replace or overwrite your normal seed_best.pt." style={{ cursor: 'help', color: '#aaa', fontSize: 11 }}>ⓘ</span>
+                                                </label>
+                                            </div>
+                                            {classAgnostic && (
+                                                <div style={{ marginBottom: 10 }}>
+                                                    <label style={{ fontSize: 12, color: '#555' }}>
+                                                        Name of the box-only class{' '}
+                                                        <input type="text" value={agnosticName}
+                                                            onChange={e => setAgnosticName(e.target.value)}
+                                                            placeholder="char"
+                                                            style={{ width: 120, marginLeft: 6 }} />
+                                                    </label>
+                                                    <span style={{ fontSize: 11, color: '#aaa', marginLeft: 6 }}>e.g. word (all non-region classes become this one class)</span>
+                                                </div>
+                                            )}
+                                            {classAgnostic && (
+                                                <RegionClassPicker classCounts={stats?.class_breakdown}
+                                                    selected={regionClasses} onChange={setRegionClasses} />
+                                            )}
+
+                                <AugmentationSettings aug={aug} onChange={setAug} kind="detect" />
                             </section>
 
                             <section className="tp-section">
@@ -805,8 +1019,15 @@ const TrainingPanel = ({ project, onClose }) => {
 
                                 {/* Left: job list */}
                                 <div className="tp-jobs-list">
+                                    {jobs.some(j => ['FAILURE','REVOKED','NO_WORKER'].includes(j.status)) && (
+                                        <button
+                                            onClick={clearFailedJobs}
+                                            style={{ width: '100%', marginBottom: 6, padding: '4px 8px', fontSize: 11, background: 'rgba(220,20,60,0.07)', border: '1px solid rgba(220,20,60,0.2)', borderRadius: 6, color: '#dc143c', cursor: 'pointer' }}
+                                        >Clear all failed</button>
+                                    )}
                                     {[...jobs].reverse().map((job, idx) => {
                                         const info = STATUS_LABEL[job.status] || { label: job.status, cls: 'badge--pending' };
+                                        const isDone = ['FAILURE','REVOKED','NO_WORKER','SUCCESS'].includes(job.status);
                                         return (
                                             <div
                                                 key={job.id}
@@ -816,6 +1037,13 @@ const TrainingPanel = ({ project, onClose }) => {
                                                 <div className="tp-job-item-top">
                                                     <span className="tp-job-num">#{jobs.length - idx}</span>
                                                     <span className={`tp-job-badge ${info.cls}`}>{info.label}</span>
+                                                    {isDone && (
+                                                        <button
+                                                            onClick={(e) => { e.stopPropagation(); removeJob(job); }}
+                                                            title="Remove"
+                                                            style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: '#999', padding: '0 2px', lineHeight: 1 }}
+                                                        >✕</button>
+                                                    )}
                                                 </div>
                                                 <div className="tp-job-item-time">{fmtTime(job.startedAt)}</div>
                                                 {(job.status === 'STARTED') && job.epochMeta?.epoch != null && (
@@ -965,8 +1193,8 @@ const TrainingPanel = ({ project, onClose }) => {
                         {btnLabel()}
                     </button>
                     {anyRunning && (
-                        <button className="tp-stop-btn" onClick={handleStop} title="Stop training">
-                            <Square size={14} /> Stop
+                        <button className="tp-stop-btn" onClick={handleForceStopAll} title="Stop all running and queued jobs, purge queue">
+                            <Square size={14} /> Force Stop All
                         </button>
                     )}
                 </div>

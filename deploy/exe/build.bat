@@ -52,8 +52,12 @@ if not exist node_modules (
     if errorlevel 1 ( echo [ERROR] npm install failed. & exit /b 1 )
 )
 
-set REACT_APP_API_URL=http://localhost:8000/api/v1
-set REACT_APP_BASE_URL=http://localhost:8000
+set REACT_APP_API_URL=http://localhost:8005/api/v1
+set REACT_APP_BASE_URL=http://localhost:8005
+:: Build label shown bottom-right in the app: git commit + build time
+for /f %%i in ('git rev-parse --short HEAD 2^>nul') do set "GIT_SHORT=%%i"
+if not defined GIT_SHORT set "GIT_SHORT=unknown"
+set "REACT_APP_BUILD_ID=%GIT_SHORT% %date% %time:~0,5%"
 call npm run build
 if errorlevel 1 ( echo [ERROR] React build failed. & exit /b 1 )
 echo      Frontend built successfully.
@@ -71,6 +75,18 @@ pip install pyinstaller ^
     pydantic pydantic-settings passlib[bcrypt] python-jose[cryptography] ^
     python-multipart websockets loguru
 if errorlevel 1 ( echo [ERROR] pip install failed. & exit /b 1 )
+
+:: Refuse to build an exe whose PyTorch has no GPU support (it would train on the CPU, very slow)
+echo      Checking PyTorch in this Python...
+python -c "import sys,torch; print('     ', sys.executable); print('      torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.is_available()); sys.exit(0 if torch.cuda.is_available() else 1)"
+if errorlevel 1 (
+    if not defined AIV_ALLOW_CPU (
+        echo [ERROR] This Python's PyTorch cannot use the GPU, so the exe would be CPU-only.
+        echo         Run the build from the conda env that prints "True" ^(conda activate ai-vision^),
+        echo         or set AIV_ALLOW_CPU=1 to build a CPU-only exe on purpose.
+        exit /b 1
+    )
+)
 
 :: --------------------------------------------------------------------------
 :: Step 5 - Check for portable binaries
@@ -117,19 +133,68 @@ echo.
 echo [6/6] Running PyInstaller...
 cd /d "%DEPLOY_DIR%"
 
-:: Build on D: drive to avoid C: space issues and Defender file locks.
-:: Output goes straight to D:\AIVision-App — no xcopy needed.
-set "PYI_TEMP=D:\aivision-build-temp"
+:: Pick a build/output drive that keeps this build away from an existing
+:: install: prefer E:\ (fresh test drive) and only fall back to D:\ if
+:: E:\ isn't available. This avoids clobbering an old exe living on D:\.
+if exist "E:\" (
+    set "BUILD_DRIVE=E:"
+) else (
+    set "BUILD_DRIVE=D:"
+)
+echo      Using build drive: %BUILD_DRIVE%
+
+:: Build on a non-C: drive to avoid C: space issues and Defender file locks.
+:: Output goes straight to <drive>\AIVision-App — no xcopy needed.
+set "PYI_TEMP=%BUILD_DRIVE%\aivision-build-temp"
 set "PYI_WORK=%PYI_TEMP%\work"
-set "PYI_DIST=D:\AIVision-App"
+set "PYI_DIST=%BUILD_DRIVE%\AIVision-App"
+
+:: Optional: build somewhere else with   set AIV_OUT=E:\AIVision-App-v2   (PowerShell: $env:AIV_OUT="E:\AIVision-App-v2")
+if defined AIV_OUT set "PYI_DIST=%AIV_OUT%"
+
+:: SAFETY: PyInstaller empties its output folder first. If a previous build
+:: already holds your data there, a new build would DELETE all projects.
+if exist "%PYI_DIST%\AIVision\data" (
+    echo.
+    echo [STOP] %PYI_DIST%\AIVision\data already exists - building here would DELETE it.
+    echo        Either build to a NEW folder:   set AIV_OUT=E:\AIVision-App-v2
+    echo        or move/copy that data folder somewhere safe first, then build again.
+    exit /b 1
+)
 
 echo      PyInstaller temp : %PYI_WORK%
 echo      Final output     : %PYI_DIST%\AIVision\aivision.exe
 
-python -m PyInstaller launcher.spec --noconfirm ^
-    --workpath "%PYI_WORK%" ^
-    --distpath "%PYI_DIST%"
-if errorlevel 1 ( echo [ERROR] PyInstaller failed. & exit /b 1 )
+:: PyInstaller sometimes ends with exit code -1 (a crash while Python shuts down, or
+:: low memory). Its output goes to a LOG FILE (this is how the build that worked
+:: before was run). A build counts as good if the exit code is 0, OR the log shows
+:: that the final COLLECT step completed. Up to 3 tries.
+set "PYI_LOG=%PYI_TEMP%\pyinstaller_build.log"
+if not exist "%PYI_TEMP%" mkdir "%PYI_TEMP%"
+echo      PyInstaller log  : %PYI_LOG%
+echo      This takes 10-20 minutes. The window stays quiet while it works.
+echo      To watch progress, in another PowerShell window run:
+echo        Get-Content "%PYI_LOG%" -Wait -Tail 5
+set "PYI_TRY=0"
+:pyi_run
+set /a PYI_TRY+=1
+echo      PyInstaller try %PYI_TRY% of 3 - started at %time%
+python -m PyInstaller launcher.spec --noconfirm --workpath "%PYI_WORK%" --distpath "%PYI_DIST%" > "%PYI_LOG%" 2>&1
+set "PYI_RC=%errorlevel%"
+if "%PYI_RC%"=="0" goto pyi_done
+findstr /C:"Building COLLECT COLLECT-00.toc completed successfully" "%PYI_LOG%" >nul 2>&1
+if not errorlevel 1 goto pyi_done_with_code
+echo [WARN] PyInstaller failed with code %PYI_RC% on try %PYI_TRY% of 3. Last lines of the log:
+powershell -NoProfile -Command "Get-Content -Tail 12 -LiteralPath '%PYI_LOG%'"
+if %PYI_TRY% lss 3 goto pyi_run
+echo [ERROR] PyInstaller failed with code %PYI_RC% after 3 tries. Full log: %PYI_LOG%
+echo         Close other programs, restart the PC and try again.
+exit /b 1
+:pyi_done_with_code
+echo [WARN] PyInstaller returned code %PYI_RC% but its log says the build completed - continuing.
+:pyi_done
+echo      PyInstaller finished at %time%
+if not exist "%PYI_DIST%\AIVision\aivision.exe" ( echo [ERROR] PyInstaller finished but %PYI_DIST%\AIVision\aivision.exe was not created. & exit /b 1 )
 
 :: --------------------------------------------------------------------------
 :: Done
@@ -137,16 +202,16 @@ if errorlevel 1 ( echo [ERROR] PyInstaller failed. & exit /b 1 )
 echo.
 echo ============================================================
 echo  BUILD COMPLETE
-echo  Output: D:\AIVision-App\AIVision\aivision.exe
+echo  Output: %PYI_DIST%\AIVision\aivision.exe
 echo ============================================================
 echo.
 echo To run:
-echo   cd D:\AIVision-App\AIVision
+echo   cd %PYI_DIST%\AIVision
 echo   aivision.exe
 echo.
 echo On first launch, the app will:
 echo   - Initialize the PostgreSQL database
 echo   - Start all services
-echo   - Open your browser at http://localhost:8000
+echo   - Open your browser at http://localhost:8005
 
 endlocal
