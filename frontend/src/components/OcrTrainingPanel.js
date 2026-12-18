@@ -899,6 +899,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <p className="ocr-hint">
                                         <b>Words levelled with their polygon:</b> {vm.level_info?.leveled ?? 0} photos.
                                         {[['no_polygon', 'drawn as a plain box (no polygon)'],
+                                          ['polygon_is_box', 'converted to a polygon but still the straight box (corners not moved onto the word)'],
                                           ['polygon_no_direction', 'polygon almost square (no long side)'],
                                           ['too_steep', 'tilted more than 35°'],
                                           ['odd_shape', 'polygon shape did not fit a straight word'],

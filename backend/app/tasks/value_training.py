@@ -217,6 +217,9 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
             # not the whole region, so the model sees only "PETROL" / "DIESEL".
             found = _word_box_and_points(anns, region_box, iw, ih, region_names) if word_box_crops else None
             wb, word_points = found if found else (None, None)
+            polygon_is_box = bool(wb and word_points and _polygon_is_plain_box(word_points, wb))
+            if polygon_is_box:
+                word_points = None            # still the straight box: no tilt information in it
             if wb:
                 mx, my = int((wb[2] - wb[0]) * 0.1), int((wb[3] - wb[1]) * 0.1)
                 rx1, ry1, rx2, ry2 = wb[0] - mx, wb[1] - my, wb[2] + mx, wb[3] + my
@@ -239,6 +242,8 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
                 if info_out is not None:
                     if leveled is not None:
                         key = "leveled"
+                    elif polygon_is_box:
+                        key = "polygon_is_box"        # converted to a polygon but the corners were not moved
                     elif not word_points:
                         key = "no_polygon"            # drawn as a plain box
                     elif poly_angle is None:
@@ -383,6 +388,25 @@ def _estimate_word_tilt(gray_crop: np.ndarray):
     if short_axis <= 0 or long_axis / short_axis < 1.5:
         return None
     return 0.5 * float(np.degrees(np.arctan2(2 * mu11, mu20 - mu02)))
+
+
+def _polygon_is_plain_box(points_px, box):
+    """True when a "polygon" is only the straight rectangle of its box: 4 points sitting on the
+    4 corners of the box. That is what "convert to polygon" makes from a box, until someone
+    drags the corners onto the tilted word. Such a polygon says nothing about the tilt (it
+    would read as 0 degrees), so it must not be trusted as an angle."""
+    if len(points_px) != 4:
+        return False
+    x1, y1, x2, y2 = box
+    tol = max(2.0, 0.03 * min(x2 - x1, y2 - y1))
+    corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    hit = set()
+    for px, py in points_px:
+        near = [i for i, (cx, cy) in enumerate(corners) if abs(px - cx) <= tol and abs(py - cy) <= tol]
+        if not near:
+            return False
+        hit.add(near[0])
+    return len(hit) == 4
 
 
 def _polygon_angle(points_px):
