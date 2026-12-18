@@ -1022,7 +1022,10 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 {evalResult && (
                                     <div className="ocr-test-result">
                                         <div className="ocr-test-text">
-                                            <small>{evalResult.correct}/{evalResult.total} images exact match</small>
+                                            <small>{evalResult.correct}/{evalResult.total} images exact match
+                                                {evalResult.by_word && <> · {Object.entries(evalResult.by_word).map(([w, v]) => `${w}: ${v.correct}/${v.total}`).join('  ·  ')}</>}
+                                                {evalResult.total === 0 && ' — no annotated photo with a region box and a word inside it was found'}
+                                            </small>
                                             <span>{pct(evalResult.accuracy)}</span>
                                         </div>
                                         {evalResult.results.some(r => !r.correct) && (
@@ -1166,7 +1169,10 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 {evalResult && (
                                     <div className="ocr-test-result">
                                         <div className="ocr-test-text">
-                                            <small>{evalResult.correct}/{evalResult.total} images exact match</small>
+                                            <small>{evalResult.correct}/{evalResult.total} images exact match
+                                                {evalResult.by_word && <> · {Object.entries(evalResult.by_word).map(([w, v]) => `${w}: ${v.correct}/${v.total}`).join('  ·  ')}</>}
+                                                {evalResult.total === 0 && ' — no annotated photo with a region box and a word inside it was found'}
+                                            </small>
                                             <span>{pct(evalResult.accuracy)}</span>
                                         </div>
                                         {evalResult.results.some(r => !r.correct) && (

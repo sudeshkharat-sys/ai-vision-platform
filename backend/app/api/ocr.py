@@ -1965,8 +1965,23 @@ async def evaluate_on_training_data(
             img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         ih, iw = img.shape[:2]
 
-        lines = _boxes_to_lines(anns_by_image.get(img_row["id"], []), iw, ih)
-        truth = "".join("".join(c[0] for c in line) for line in lines)
+        if engine == "value":
+            # Whole-word model: the right answer is the word drawn inside the region box
+            # (e.g. PETROL / DIESEL, upper case, the same label the model was trained on),
+            # not a join of single-character boxes. Those do not exist in a word project,
+            # which is why this test used to say 0/0.
+            from ..tasks.value_training import _plate_region_bbox, _word_inside_region, _direct_value_bbox
+            saved_regions = _value_region_names(project_id)          # upper case; training helpers use lower case
+            region_names = {n.lower() for n in saved_regions} if saved_regions else None
+            anns = anns_by_image.get(img_row["id"], [])
+            region = _plate_region_bbox(anns, iw, ih, region_names)
+            truth = (_word_inside_region(anns, region, iw, ih, region_names) if region else None) or ""
+            if not truth:
+                direct = _direct_value_bbox(anns, region_names)
+                truth = direct[1] if direct else ""
+        else:
+            lines = _boxes_to_lines(anns_by_image.get(img_row["id"], []), iw, ih)
+            truth = "".join("".join(c[0] for c in line) for line in lines)
         if not truth:
             continue
 
@@ -1991,8 +2006,14 @@ async def evaluate_on_training_data(
     results.sort(key=lambda r: r["correct"])  # failures first
     total = len(results)
     correct = sum(1 for r in results if r["correct"])
+    by_word = {}
+    for r in results:
+        w = by_word.setdefault(r["truth"], {"total": 0, "correct": 0})
+        w["total"] += 1
+        w["correct"] += 1 if r["correct"] else 0
     return {
         "engine": engine, "pattern": pattern or None,
+        "by_word": by_word if engine == "value" else None,
         "total": total, "correct": correct,
         "accuracy": round(correct / total, 4) if total else None,
         "results": results,
