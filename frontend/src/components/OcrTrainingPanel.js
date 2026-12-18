@@ -69,6 +69,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
     // (segment model's dot masks reconnected into glyphs, read by the cnn model)
     const [engine, setEngine]     = useState('cnn');
     const [ignoreClasses, setIgnoreClasses] = useState([]);   // classes left out of training
+    const [balanceTilt, setBalanceTilt] = useState(false);   // whole word: same number of samples per tilt band for every word
     const [wordBoxCrops, setWordBoxCrops] = useState(false);   // whole word: train on the word box, not the whole region
     const [plainGray, setPlainGray] = useState(true);          // whole word: match the Android app's grayscale
     // Reading type: 'word' = whole-word classifier (value engine), 'char' = character engines
@@ -193,6 +194,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     plain_gray: plainGray,
                     word_box_crops: wordBoxCrops,
+                    balance_tilt: wordBoxCrops && balanceTilt,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
                 : engine === 'crnn'
@@ -489,6 +491,16 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <b>Train on the word box (cap → word)</b> — crops only the Petrol / Diesel box
                                     inside the cap, not the whole cap, and tilts it up to 25°. The app must then
                                     also find the word box and crop it before reading.
+                                </span>
+                            </label>
+                            <label className="ocr-finetune-toggle" style={{ flexBasis: '100%', opacity: wordBoxCrops ? 1 : 0.5 }}>
+                                <input type="checkbox" checked={wordBoxCrops && balanceTilt} disabled={running || !wordBoxCrops}
+                                    onChange={e => setBalanceTilt(e.target.checked)} />
+                                <span>
+                                    <b>Balance the tilt</b> — measures how much each word is tilted and gives every word the
+                                    same number of training samples in every tilt band, so the model cannot learn the tilt
+                                    instead of the letters. Needs "Train on the word box". The tilt check below is shown
+                                    after every training that uses the word box, ticked or not.
                                 </span>
                             </label>
                         </div>
@@ -854,6 +866,38 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     <p className="ocr-hint">
                                         {Object.entries(perClass).map(([w, a]) => `${w}: ${pct(a)}`).join('  ·  ')}
                                     </p>
+                                )}
+                                {vm?.val_split && (
+                                    <p className="ocr-hint">
+                                        Held-out photos were picked as <b>{vm.val_split}</b>
+                                        {vm.val_split.startsWith('blocks') ? ' (near-identical neighbouring photos stay on the same side, so this score is honest)' : ' (neighbouring photos may be on both sides, so this score can look better than it is)'}.
+                                    </p>
+                                )}
+                                {vm?.tilt_report && (
+                                    <div className="ocr-hint" style={{ marginTop: 8 }}>
+                                        <b>Tilt check</b> (degrees, estimated from the picture; photos per tilt band){vm.balance_tilt ? ' · balanced for training' : ''}
+                                        <table style={{ borderCollapse: 'collapse', marginTop: 6, fontSize: 12 }}>
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', paddingRight: 10 }}>Word</th>
+                                                    {vm.tilt_report.bands.map(b => <th key={b} style={{ padding: '0 6px', fontWeight: 500 }}>{b}</th>)}
+                                                    <th style={{ padding: '0 6px', fontWeight: 500 }}>average</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {Object.entries(vm.tilt_report.counts).map(([word, row]) => (
+                                                    <tr key={word}>
+                                                        <td style={{ paddingRight: 10, fontWeight: 700 }}>{word}</td>
+                                                        {row.map((n, i) => <td key={i} style={{ textAlign: 'center', padding: '0 6px' }}>{n || '·'}</td>)}
+                                                        <td style={{ textAlign: 'center', padding: '0 6px' }}>{vm.tilt_report.mean[word] ?? '—'}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                        {vm.tilt_report.warning
+                                            ? <div style={{ color: '#b45309', marginTop: 6, fontWeight: 600 }}>{vm.tilt_report.warning}</div>
+                                            : <div style={{ marginTop: 6 }}>The tilt is spread about the same for every word.</div>}
+                                    </div>
                                 )}
                                 <div className="ocr-downloads">
                                     <button onClick={() => download('value_tflite', 'ocr_value.tflite')}>

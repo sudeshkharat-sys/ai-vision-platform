@@ -169,7 +169,7 @@ def _dedupe_char_boxes(chars, iou_thresh: float = 0.5):
 
 
 def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=None,
-                            region_names=None, plain_gray=False, word_box_crops=False):
+                            region_names=None, plain_gray=False, word_box_crops=False, tilt_out=None):
     """Cut every annotated text line. Prefers the image's whole "plate"
     region box (stable width, immune to per-character detection noise)
     over the character-box-extent crop; falls back to the extent crop
@@ -211,7 +211,10 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
             x2, y2 = min(iw, int(rx2)), min(ih, int(ry2))
             if x2 - x1 < 2 or y2 - y1 < 2:
                 continue
-            crops.append((_normalize_line(gray_full[y1:y2, x1:x2]), word, img_row["id"]))
+            raw_crop = gray_full[y1:y2, x1:x2]
+            if tilt_out is not None and wb:
+                tilt_out[img_row["id"]] = _estimate_word_tilt(raw_crop)
+            crops.append((_normalize_line(raw_crop), word, img_row["id"]))
             if progress and ((idx + 1) % 5 == 0 or idx + 1 == total):
                 progress(idx + 1, total, len(crops))
             continue
@@ -317,6 +320,118 @@ def _jitter_geometry(img_u8: np.ndarray, rng: random.Random, max_angle: float = 
                           borderMode=cv2.BORDER_CONSTANT, borderValue=bg)
 
 
+# ── Tilt check and leak-free validation (whole-word reader) ─────────────────
+TILT_BIN = 10        # degrees per band in the tilt report
+TILT_LIMIT = 40      # tilts beyond +-40 share the two outer bands
+
+
+def _estimate_word_tilt(gray_crop: np.ndarray):
+    """Rough tilt of the text in a word crop, in degrees (0 = level, positive = clockwise
+    on the screen). It is only an estimate (about +-5 degrees): the text pixels are found
+    with Otsu and the angle of their main direction is taken. Returns None when the crop
+    has too little text, or the text is too round to have a direction."""
+    if gray_crop is None or gray_crop.size == 0:
+        return None
+    g = cv2.GaussianBlur(gray_crop, (3, 3), 0)
+    _t, bw = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if cv2.countNonZero(bw) > bw.size / 2:
+        bw = 255 - bw                        # the text is the smaller part
+    m = cv2.moments(bw, binaryImage=True)
+    if m["m00"] < 30:
+        return None
+    mu20, mu02, mu11 = m["mu20"] / m["m00"], m["mu02"] / m["m00"], m["mu11"] / m["m00"]
+    root = ((mu20 - mu02) ** 2 + 4 * mu11 ** 2) ** 0.5
+    long_axis, short_axis = (mu20 + mu02 + root) / 2, (mu20 + mu02 - root) / 2
+    if short_axis <= 0 or long_axis / short_axis < 1.5:
+        return None
+    return 0.5 * float(np.degrees(np.arctan2(2 * mu11, mu20 - mu02)))
+
+
+def _tilt_band(tilt):
+    """Band number of a tilt in degrees (0 = the most negative band), None if unknown."""
+    if tilt is None:
+        return None
+    t = max(-TILT_LIMIT, min(TILT_LIMIT - 0.001, tilt))
+    return int((t + TILT_LIMIT) // TILT_BIN)
+
+
+def _tilt_band_labels():
+    n = (2 * TILT_LIMIT) // TILT_BIN
+    return [f"{-TILT_LIMIT + i * TILT_BIN}..{-TILT_LIMIT + (i + 1) * TILT_BIN}" for i in range(n)]
+
+
+def _tilt_report(by_value, tilt_of):
+    """How the tilt is spread inside each word. by_value: word -> [(image, image_id)].
+    If one word sits in other bands than the other, the model can learn the tilt instead
+    of the letters -- the warning says so."""
+    n_bands = (2 * TILT_LIMIT) // TILT_BIN
+    counts = {v: [0] * n_bands for v in by_value}
+    unknown = {v: 0 for v in by_value}
+    tilts = {v: [] for v in by_value}
+    for v, items in by_value.items():
+        for _im, img_id in items:
+            t = tilt_of.get(img_id)
+            band = _tilt_band(t)
+            if band is None:
+                unknown[v] += 1
+            else:
+                counts[v][band] += 1
+                tilts[v].append(t)
+    mean = {v: (round(sum(ts) / len(ts), 1) if ts else None) for v, ts in tilts.items()}
+    # how much the tilt spreads of two words share (1.0 = same spread, 0 = never the same band)
+    def share(a, b):
+        sa, sb = sum(a), sum(b)
+        if not sa or not sb:
+            return 0.0
+        return sum(min(x / sa, y / sb) for x, y in zip(a, b))
+    names = list(by_value)
+    overlap = min((share(counts[a], counts[b]) for i, a in enumerate(names) for b in names[i + 1:]), default=1.0)
+    means = [m for m in mean.values() if m is not None]
+    gap = (max(means) - min(means)) if len(means) >= 2 else 0.0
+    warning = None
+    if overlap < 0.7 or gap > 8:
+        warning = (f"The tilt differs between the words (shared {overlap * 100:.0f}%, average tilt differs by {gap:.1f} degrees). "
+                   "The model may be learning the tilt instead of the letters. Tick 'Balance the tilt' and add photos at the missing tilts.")
+    return {"bands": _tilt_band_labels(), "counts": counts, "unknown": unknown, "mean": mean,
+            "overlap": round(overlap, 3), "gap_degrees": round(gap, 1), "warning": warning}
+
+
+def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
+    """How many augmented copies one real crop gets so that every tilt band has the same
+    number of samples from every word. A band where a word has no photo at all is the
+    shortcut zone, so there the copies are cut instead of repeating one-sided data."""
+    if band is None:
+        return base_copies
+    mine = counts[value][band]
+    per_word = [c[band] for c in counts.values()]
+    if mine == 0:
+        return base_copies
+    if min(per_word) == 0:
+        return max(1, base_copies // 4)
+    return int(min(base_copies * 4, max(1, round(base_copies * max(per_word) / mine))))
+
+
+def _split_val_blocks(items, name_of, val_ratio, rng, block=10):
+    """Validation split that cannot leak. items: [(image, image_id)] of ONE word.
+    Photos taken one after another are almost identical, so a random split puts copies
+    of the same picture on both sides and the score is 100% while a new cap fails.
+    Here the photos are sorted by file name (the camera app puts the time in it), cut
+    into blocks of `block` neighbours, and every Nth block goes to validation.
+    With too few photos for blocks it falls back to the old random split."""
+    n = len(items)
+    n_val = max(1, int(round(n * val_ratio))) if n >= 2 else 0
+    if n >= block * 3 and val_ratio > 0:
+        ordered = sorted(items, key=lambda it: str(name_of.get(it[1], "")))
+        every = max(2, int(round(1 / val_ratio)))
+        val = [it for i, it in enumerate(ordered) if (i // block) % every == every - 1]
+        train = [it for i, it in enumerate(ordered) if (i // block) % every != every - 1]
+        if val and train:
+            return val, train, "blocks"
+    shuffled = list(items)
+    rng.shuffle(shuffled)
+    return shuffled[:n_val], shuffled[n_val:] or shuffled[:1], "random"
+
+
 _VALUE_FONTS = [
     cv2.FONT_HERSHEY_SIMPLEX, cv2.FONT_HERSHEY_DUPLEX,
     cv2.FONT_HERSHEY_COMPLEX, cv2.FONT_HERSHEY_TRIPLEX,
@@ -396,6 +511,7 @@ def train_value_model(
     ignore_classes: list = None,
     plain_gray: bool = False,
     word_box_crops: bool = False,
+    balance_tilt: bool = False,
 ):
     """Train the whole-value classifier and export ocr_value.tflite +
     value_labels.txt. Classes = the distinct line texts actually labeled
@@ -440,9 +556,11 @@ def train_value_model(
 
     region_names = {str(c).strip().lower() for c in region_classes} if region_classes else None
     try:
+        tilt_of = {}
         crops = _line_crops_for_project(img_rows, anns_by_image, progress, focus_color=focus_color,
                                         region_names=region_names, plain_gray=plain_gray,
-                                        word_box_crops=word_box_crops)
+                                        word_box_crops=word_box_crops,
+                                        tilt_out=tilt_of if word_box_crops else None)
     except _StopRequested:
         return {"error": "Training stopped by you (while cutting the photos)."}
     by_value = defaultdict(list)
@@ -455,6 +573,11 @@ def train_value_model(
     classes = sorted(by_value.keys())
     cls_index = {c: i for i, c in enumerate(classes)}
     raw_counts = {c: len(v) for c, v in by_value.items()}
+    name_of = {r["id"]: r["filename"] for r in img_rows}       # camera file names carry the time
+
+    # How the tilt is spread inside each word (only when training on the word box)
+    tilt_info = _tilt_report(by_value, tilt_of) if (word_box_crops and tilt_of) else None
+    use_balance = bool(balance_tilt and tilt_info)
     hard_ids = set(hard_image_ids or [])
 
     try:
@@ -467,17 +590,21 @@ def train_value_model(
     # train), then oversample the train side with independent augment draws.
     x_tr, y_tr, x_va, y_va = [], [], [], []
     n_aug_seen = 0
+    val_split_kinds = set()
     for value, items in by_value.items():
-        rng.shuffle(items)
-        n_val = max(1, int(round(len(items) * val_ratio))) if len(items) >= 2 else 0
-        for im, _ in items[:n_val]:
+        val_items, train_items, split_kind = _split_val_blocks(items, name_of, val_ratio, rng)
+        val_split_kinds.add(split_kind)
+        for im, _ in val_items:
             x_va.append(im.astype(np.float32) / 255.0)
             y_va.append(cls_index[value])
-        for im, img_id in items[n_val:] or items[:1]:
+        for im, img_id in train_items:
             n_aug_seen += 1
             if n_aug_seen % 20 == 0 and _stop_requested(self.request.id):
                 return {"error": "Training stopped by you (while making training copies)."}
             copies = augment_copies * (3 if img_id in hard_ids else 1)
+            if use_balance:
+                # equal samples per tilt band for every word (see _tilt_copies)
+                copies = _tilt_copies(copies, value, _tilt_band(tilt_of.get(img_id)), tilt_info["counts"])
             x_tr.append(im.astype(np.float32) / 255.0)
             y_tr.append(cls_index[value])
             for _ in range(copies):
@@ -621,6 +748,9 @@ def train_value_model(
         "focus_color": focus_color,
         "plain_gray": plain_gray,
         "word_box_crops": word_box_crops,
+        "balance_tilt": use_balance,
+        "tilt_report": tilt_info,
+        "val_split": "blocks of neighbouring photos" if "blocks" in val_split_kinds else "random",
         # which YOLO classes were the detector region / ignored (used when reading)
         "region_classes": region_classes,
         "ignore_classes": ignore_classes,
@@ -635,6 +765,8 @@ def train_value_model(
         "top_confusions": meta["top_confusions"],
         "raw_counts": raw_counts, "history": epoch_hist,
         "split": {"train": int(len(x_train)), "val": int(len(x_val))},
+        "val_split": meta["val_split"],
+        "tilt_report": tilt_info, "balance_tilt": use_balance,
         "tflite_size_kb": round(tflite_path.stat().st_size / 1024, 1),
         "low_data_classes": low_data_classes,
         "warning": (

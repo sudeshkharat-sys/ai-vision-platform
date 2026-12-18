@@ -184,6 +184,8 @@ class TrainValueRequest(BaseModel):
     plain_gray: bool = False
     # True = whole-word training crops the word's own box inside the region (cap -> word)
     word_box_crops: bool = False
+    # True = same number of samples for every word in every tilt band (needs word_box_crops)
+    balance_tilt: bool = False
 
 
 @router.post("/train-value/{project_id}")
@@ -210,6 +212,7 @@ async def start_value_training(
         synthetic_per_class=req.synthetic_per_class, focus_color=req.focus_color,
         region_classes=req.region_classes, ignore_classes=req.ignore_classes,
         plain_gray=req.plain_gray, word_box_crops=req.word_box_crops,
+        balance_tilt=req.balance_tilt,
     )
     return {"task_id": task.id, "status": "queued"}
 
