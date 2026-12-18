@@ -889,6 +889,21 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                         {Object.entries(perClass).map(([w, a]) => `${w}: ${pct(a)}`).join('  ·  ')}
                                     </p>
                                 )}
+                                {vm?.pictures_folder && (
+                                    <div className="ocr-hint">
+                                        <b>Look at what the model sees:</b> open <code>{vm.pictures_folder}</code> —
+                                        folder <b>sample_crops</b> has 12 real training pictures of each word (check that they show
+                                        the word, level, with the right label); folder <b>test_mistakes</b> has the final-test pictures it got wrong.
+                                        {(vm.test_mistake_list || []).length > 0 && (
+                                            <div style={{ marginTop: 4 }}>
+                                                Mistakes (photo → true word, said, confidence):
+                                                {vm.test_mistake_list.slice(0, 10).map((m, i) => (
+                                                    <div key={i}>· {m.file}: {m.true} → said {m.said} ({Math.round(m.confidence * 100)}%)</div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                                 {vm?.val_split && (
                                     <p className="ocr-hint">
                                         Held-out photos were picked as <b>{vm.val_split}</b>

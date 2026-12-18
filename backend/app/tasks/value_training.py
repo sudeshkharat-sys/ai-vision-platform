@@ -32,6 +32,7 @@ from ..config import settings
 
 import json
 import random
+import re
 import shutil
 import time
 from collections import defaultdict
@@ -535,6 +536,17 @@ def _tilt_report(by_value, tilt_of, est_of=None):
             "tilt_from": "polygon angle where the word is a polygon, else estimated from the picture"}
 
 
+def _save_pictures(folder, pictures):
+    """Saves what the model really sees, so a person can look at it. pictures: [(name, uint8
+    image 32x256)]. The folder is emptied first. Pictures are enlarged 3x for easy viewing."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, im in pictures:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:120]
+        big = cv2.resize(im, (im.shape[1] * 3, im.shape[0] * 3), interpolation=cv2.INTER_NEAREST)
+        cv2.imwrite(str(folder / f"{safe}.png"), big)
+
+
 def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
     """How many augmented copies one real crop gets so that every tilt band has the same
     number of samples from every word. A band where a word has no photo at all is the
@@ -744,7 +756,7 @@ def train_value_model(
     # Split per class FIRST (so no augmented copy of a val photo leaks into
     # train), then oversample the train side with independent augment draws.
     x_tr, y_tr, x_va, y_va = [], [], [], []
-    x_te, y_te = [], []
+    x_te, y_te, te_ids = [], [], []
     n_aug_seen = 0
     val_split_kinds = set()
     for value, items in by_value.items():
@@ -753,9 +765,10 @@ def train_value_model(
         for im, _ in val_items:
             x_va.append(im.astype(np.float32) / 255.0)
             y_va.append(cls_index[value])
-        for im, _ in test_items:
+        for im, test_id in test_items:
             x_te.append(im.astype(np.float32) / 255.0)
             y_te.append(cls_index[value])
+            te_ids.append(test_id)
         for im, img_id in train_items:
             n_aug_seen += 1
             if n_aug_seen % 20 == 0 and _stop_requested(self.request.id):
@@ -871,12 +884,17 @@ def train_value_model(
 
     # The final test: photos the model never trained on and never stopped on.
     test_accuracy, per_class_test_acc, test_confusions = None, {}, defaultdict(int)
+    test_mistakes = []        # [(file name, true word, predicted word, confidence, picture)]
     if x_te:
         x_test = np.stack(x_te)[..., None]
         y_test = np.array(y_te, dtype=np.int64)
-        t_preds = model.predict(x_test, batch_size=batch_size, verbose=0).argmax(axis=1)
+        t_probs = model.predict(x_test, batch_size=batch_size, verbose=0)
+        t_preds = t_probs.argmax(axis=1)
         t_class = {}
-        for t, p in zip(y_test, t_preds):
+        for n, (t, p) in enumerate(zip(y_test, t_preds)):
+            if t != p:
+                test_mistakes.append((name_of.get(te_ids[n].split("#")[0], te_ids[n]), classes[t], classes[p],
+                                      round(float(t_probs[n][p]), 3), (x_test[n, :, :, 0] * 255).astype(np.uint8)))
             st = t_class.setdefault(classes[t], {"total": 0, "correct": 0})
             st["total"] += 1
             if t == p:
@@ -896,6 +914,18 @@ def train_value_model(
     out_dir = settings.model_dir / project_id / "ocr_value"
     out_dir.mkdir(parents=True, exist_ok=True)
     model.save(str(out_dir / "ocr_value.keras"))
+
+    # Pictures to LOOK at (what the model really sees):
+    #  sample_crops   - 12 real training crops of every word, named with their source photo
+    #  test_mistakes  - the final-test pictures the model got wrong (true word, what it said, confidence)
+    sample_names = []
+    for word_name, word_items in by_value.items():
+        real = [it for it in word_items if "#" not in it[1]]
+        for k, (im, iid) in enumerate(random.Random(7).sample(real, min(12, len(real)))):
+            sample_names.append((f"{word_name}_{k:02d}_{name_of.get(iid, iid)}", im))
+    _save_pictures(out_dir / "sample_crops", sample_names)
+    _save_pictures(out_dir / "test_mistakes", [
+        (f"TRUE-{t}_SAID-{p}_{c}_{fname}", im) for fname, t, p, c, im in test_mistakes[:60]])
     (out_dir / "value_labels.txt").write_text("\n".join(classes) + "\n")
 
     tflite_path = out_dir / "ocr_value.tflite"
@@ -917,6 +947,9 @@ def train_value_model(
         "per_class_accuracy": per_class_acc,
         "test_accuracy": test_accuracy,
         "test_photos": int(len(x_te)),
+        "test_mistake_list": [{"file": f, "true": t, "said": p, "confidence": c}
+                              for f, t, p, c, _im in test_mistakes[:30]],
+        "pictures_folder": str(out_dir),
         "per_class_test_accuracy": per_class_test_acc,
         "test_confusions": [{"pair": p, "count": c} for p, c in
                             sorted(test_confusions.items(), key=lambda kv: -kv[1])[:10]],
@@ -947,6 +980,7 @@ def train_value_model(
         "val_accuracy": round(val_accuracy, 4),
         "per_class_accuracy": per_class_acc,
         "test_accuracy": test_accuracy, "test_photos": int(len(x_te)),
+        "test_mistake_list": meta["test_mistake_list"], "pictures_folder": str(out_dir),
         "per_class_test_accuracy": per_class_test_acc,
         "test_confusions": meta["test_confusions"],
         "top_confusions": meta["top_confusions"],
