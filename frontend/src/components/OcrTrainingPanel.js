@@ -405,8 +405,8 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     checked={engine === 'value'} disabled={running}
                                     onChange={() => { setEngine('value'); setResult(null); setTestResult(null); }} />
                                 <div>
-                                    <b>Value classifier (.tflite) — for badge / known-value plates</b>
-                                    <p title="Not OCR: classifies the whole cropped line directly into one of the values labeled in this project (e.g. 4, 6, 10, 11). No character-by-character reading, so phantom or dropped digits are impossible. The most robust choice when the plate can only say a few known values and labeled photos are scarce.">Picks one of your known values (4, 6, 10…) for the whole line.</p>
+                                    <b>Whole-word classifier (.tflite) — reads one word per box</b>
+                                    <p title="Not character-by-character OCR: it looks at the whole cropped word and picks one of the words labeled in this project (for example Petrol or Diesel). Because it never reads letter by letter, it cannot drop or add a letter. The most robust choice when the box can only say a few known words and labeled photos are scarce.">Picks one of your labeled words (for example Petrol or Diesel) for the whole box.</p>
                                 </div>
                             </label>
                             <label style={readingType === 'word' ? { display: 'none' } : undefined} className={`ocr-engine-card ${engine === 'tesseract' ? 'selected' : ''}`}>
@@ -860,8 +860,17 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     : 'Trained whole-word model'}</h3>
                                 <p className="ocr-hint">
                                     Words it can read: <b>{(vm?.classes || []).join(', ') || '—'}</b>
-                                    {vm?.val_accuracy != null && <> · accuracy on held-out photos: <b>{pct(vm.val_accuracy)}</b></>}
+                                    {vm?.val_accuracy != null && <> · checked while training: <b>{pct(vm.val_accuracy)}</b> (the training stopped by this score, so it can look too good)</>}
                                 </p>
+                                {vm?.test_accuracy != null ? (
+                                    <p className="ocr-hint">
+                                        <b>Final test on {vm.test_photos} photos the model never saw: {pct(vm.test_accuracy)}</b>
+                                        {vm.per_class_test_accuracy && <> — {Object.entries(vm.per_class_test_accuracy).map(([w, a]) => `${w}: ${pct(a)}`).join('  ·  ')}</>}
+                                        {(vm.test_confusions || []).length > 0 && <> · mistakes: {vm.test_confusions.map(c => `${c.pair} ×${c.count}`).join(', ')}</>}
+                                    </p>
+                                ) : vm?.val_accuracy != null && (
+                                    <p className="ocr-hint">No final test: there are too few photos per word to keep some aside (about 50 are needed for each word).</p>
+                                )}
                                 {Object.keys(perClass).length > 0 && (
                                     <p className="ocr-hint">
                                         {Object.entries(perClass).map(([w, a]) => `${w}: ${pct(a)}`).join('  ·  ')}
@@ -915,11 +924,13 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     })()}
                     {engine === 'value' && (
                         <div className="ocr-section">
-                            <h3>Value classifier — test</h3>
+                            <h3>Whole-word classifier — test</h3>
                             <div className="ocr-test">
                                 <p className="ocr-hint">
-                                    Classifies the whole located line into one of this project's
-                                    labeled values. Train it first (button above), then test here.
+                                    Classifies the located word into one of this project's labeled
+                                    words. Train it first (button above), then test here. Use photos
+                                    that were NOT used in training (other caps, other days), or the
+                                    result will look better than it really is.
                                 </p>
                                 <label className={`ocr-btn-test ${testing ? 'busy' : ''}`}>
                                     {testing

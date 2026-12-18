@@ -412,24 +412,35 @@ def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
 
 
 def _split_val_blocks(items, name_of, val_ratio, rng, block=10):
-    """Validation split that cannot leak. items: [(image, image_id)] of ONE word.
+    """Leak-free split of ONE word's photos. items: [(image, image_id)].
     Photos taken one after another are almost identical, so a random split puts copies
     of the same picture on both sides and the score is 100% while a new cap fails.
-    Here the photos are sorted by file name (the camera app puts the time in it), cut
-    into blocks of `block` neighbours, and every Nth block goes to validation.
-    With too few photos for blocks it falls back to the old random split."""
+    Here the photos are sorted by file name (the camera app puts the time in it) and cut
+    into blocks of `block` neighbours. Whole blocks go to one of three parts:
+      train - what the model learns from
+      val   - checked after every epoch (decides when to stop, so it is "seen" a little)
+      test  - NEVER used for training or for stopping: the honest final score
+    With too few photos for blocks it falls back to the old random split (val only, no test).
+    Returns (val, test, train, kind)."""
     n = len(items)
     n_val = max(1, int(round(n * val_ratio))) if n >= 2 else 0
-    if n >= block * 3 and val_ratio > 0:
+    if n >= block * 5 and val_ratio > 0:
         ordered = sorted(items, key=lambda it: str(name_of.get(it[1], "")))
         every = max(2, int(round(1 / val_ratio)))
-        val = [it for i, it in enumerate(ordered) if (i // block) % every == every - 1]
-        train = [it for i, it in enumerate(ordered) if (i // block) % every != every - 1]
-        if val and train:
-            return val, train, "blocks"
+        val, test, train = [], [], []
+        for i, it in enumerate(ordered):
+            b = i // block
+            if b % 10 == 9:                       # about 10% of the blocks: the final test
+                test.append(it)
+            elif b % every == every // 2:         # about val_ratio of the blocks
+                val.append(it)
+            else:
+                train.append(it)
+        if val and test and train:
+            return val, test, train, "blocks"
     shuffled = list(items)
     rng.shuffle(shuffled)
-    return shuffled[:n_val], shuffled[n_val:] or shuffled[:1], "random"
+    return shuffled[:n_val], [], shuffled[n_val:] or shuffled[:1], "random"
 
 
 _VALUE_FONTS = [
@@ -589,14 +600,18 @@ def train_value_model(
     # Split per class FIRST (so no augmented copy of a val photo leaks into
     # train), then oversample the train side with independent augment draws.
     x_tr, y_tr, x_va, y_va = [], [], [], []
+    x_te, y_te = [], []
     n_aug_seen = 0
     val_split_kinds = set()
     for value, items in by_value.items():
-        val_items, train_items, split_kind = _split_val_blocks(items, name_of, val_ratio, rng)
+        val_items, test_items, train_items, split_kind = _split_val_blocks(items, name_of, val_ratio, rng)
         val_split_kinds.add(split_kind)
         for im, _ in val_items:
             x_va.append(im.astype(np.float32) / 255.0)
             y_va.append(cls_index[value])
+        for im, _ in test_items:
+            x_te.append(im.astype(np.float32) / 255.0)
+            y_te.append(cls_index[value])
         for im, img_id in train_items:
             n_aug_seen += 1
             if n_aug_seen % 20 == 0 and _stop_requested(self.request.id):
@@ -709,6 +724,23 @@ def train_value_model(
     per_class_acc = {c: round(s["correct"] / s["total"], 4) for c, s in per_class.items()}
     val_accuracy = float((preds == y_val).mean())
 
+    # The final test: photos the model never trained on and never stopped on.
+    test_accuracy, per_class_test_acc, test_confusions = None, {}, defaultdict(int)
+    if x_te:
+        x_test = np.stack(x_te)[..., None]
+        y_test = np.array(y_te, dtype=np.int64)
+        t_preds = model.predict(x_test, batch_size=batch_size, verbose=0).argmax(axis=1)
+        t_class = {}
+        for t, p in zip(y_test, t_preds):
+            st = t_class.setdefault(classes[t], {"total": 0, "correct": 0})
+            st["total"] += 1
+            if t == p:
+                st["correct"] += 1
+            else:
+                test_confusions[f"{classes[t]}->{classes[p]}"] += 1
+        per_class_test_acc = {c: round(v["correct"] / v["total"], 4) for c, v in t_class.items()}
+        test_accuracy = round(float((t_preds == y_test).mean()), 4)
+
     # Real photos are the only ground truth for what THIS project's badges
     # actually look like; synthetic/augmented copies only multiply what's
     # already there. A class with very few real photos is still likely to
@@ -738,6 +770,11 @@ def train_value_model(
         "classes": classes, "raw_counts": raw_counts,
         "val_accuracy": round(val_accuracy, 4),
         "per_class_accuracy": per_class_acc,
+        "test_accuracy": test_accuracy,
+        "test_photos": int(len(x_te)),
+        "per_class_test_accuracy": per_class_test_acc,
+        "test_confusions": [{"pair": p, "count": c} for p, c in
+                            sorted(test_confusions.items(), key=lambda kv: -kv[1])[:10]],
         "top_confusions": [{"pair": p, "count": c} for p, c in
                            sorted(confusions.items(), key=lambda kv: -kv[1])[:10]],
         "augment_copies": augment_copies,
@@ -762,6 +799,9 @@ def train_value_model(
         "model_path": str(tflite_path), "classes": classes,
         "val_accuracy": round(val_accuracy, 4),
         "per_class_accuracy": per_class_acc,
+        "test_accuracy": test_accuracy, "test_photos": int(len(x_te)),
+        "per_class_test_accuracy": per_class_test_acc,
+        "test_confusions": meta["test_confusions"],
         "top_confusions": meta["top_confusions"],
         "raw_counts": raw_counts, "history": epoch_hist,
         "split": {"train": int(len(x_train)), "val": int(len(x_val))},
