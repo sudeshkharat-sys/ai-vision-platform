@@ -186,6 +186,8 @@ class TrainValueRequest(BaseModel):
     word_box_crops: bool = False
     # True = same number of samples for every word in every tilt band (needs word_box_crops)
     balance_tilt: bool = False
+    # True = whole-word training turns each word level using its polygon (needs word_box_crops)
+    level_word: bool = False
 
 
 @router.post("/train-value/{project_id}")
@@ -212,7 +214,7 @@ async def start_value_training(
         synthetic_per_class=req.synthetic_per_class, focus_color=req.focus_color,
         region_classes=req.region_classes, ignore_classes=req.ignore_classes,
         plain_gray=req.plain_gray, word_box_crops=req.word_box_crops,
-        balance_tilt=req.balance_tilt,
+        balance_tilt=req.balance_tilt, level_word=req.level_word,
     )
     return {"task_id": task.id, "status": "queued"}
 
@@ -1648,6 +1650,7 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         else:
             line_regions = [(0, 0, gray.shape[1], gray.shape[0])]
 
+    leveled_crop, level_angle = None, None
     # Model trained on the word box (cap -> word): find the word box (box-only
     # detector, class e.g. "word") inside the region and read only that crop,
     # the same crop the model was trained on. No word box = say so, do not guess.
@@ -1667,10 +1670,17 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         x2, y2 = min(gray.shape[1], wx + ww + mx), min(gray.shape[0], wy + wh + my)
         line_regions = [(x1, y1, x2 - x1, y2 - y1)]
         region_source = "yolo_word_box"
+        # Model trained with "Level the word": turn the word level the same way as in training.
+        # The tilt is estimated from the picture here (training used the polygon's angle).
+        if _value_meta(project_id).get("level_word"):
+            from ..tasks.value_training import _estimate_word_tilt, _level_word_crop
+            plain_word = gray[max(0, wy):wy + wh, max(0, wx):wx + ww]
+            level_angle = _estimate_word_tilt(plain_word)
+            leveled_crop = _level_word_crop(gray, (wx, wy, wx + ww, wy + wh), level_angle)
 
     results, text_lines = [], []
     for (x, y, w, h) in line_regions:
-        crop = gray[y:y + h, x:x + w]
+        crop = leveled_crop if leveled_crop is not None else gray[y:y + h, x:x + w]
         if crop.size == 0:
             continue
         canvas = _normalize_line(crop)                  # uint8 32x256: exactly what the model sees
@@ -1699,6 +1709,8 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
     preview = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode() if ok else None
     return {"text": "".join(text_lines), "characters": results, "preview": preview,
+            "level_angle": (round(level_angle, 1) if level_angle is not None else None),
+            "leveled": leveled_crop is not None,
             "num_found": len(text_lines), "engine": "value",
             "detector": "yolo" if region_source != "full_frame" else "full_frame",
             "region_source": region_source, "known_values": labels}

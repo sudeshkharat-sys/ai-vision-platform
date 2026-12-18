@@ -99,10 +99,12 @@ def _word_inside_region(anns, region, iw, ih, region_names=None):
     return None
 
 
-def _word_box_inside_region(anns, region, iw, ih, region_names=None):
-    """Same search as _word_inside_region, but returns the word's own box as
-    pixel (x1, y1, x2, y2) so training can crop just the word (like the
-    character reader crops one character). None when there is no such box."""
+def _word_box_and_points(anns, region, iw, ih, region_names=None):
+    """Same search as _word_inside_region, but returns the word's own box as pixel
+    (x1, y1, x2, y2) and, when the word was drawn as a polygon, its points in pixels
+    ([[x, y], ...], else None). So training can crop just the word (like the character
+    reader crops one character), and can level it using the polygon. None when there is
+    no such annotation."""
     rx1, ry1, rx2, ry2 = region
     names = region_names or _REGION_CLASS_NAMES
     for ann in anns:
@@ -112,9 +114,18 @@ def _word_box_inside_region(anns, region, iw, ih, region_names=None):
         xc, yc, w, h = ann["bbox"]
         cx, cy = xc * iw, yc * ih
         if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
-            return (int((xc - w / 2) * iw), int((yc - h / 2) * ih),
-                    int((xc + w / 2) * iw), int((yc + h / 2) * ih))
+            box = (int((xc - w / 2) * iw), int((yc - h / 2) * ih),
+                   int((xc + w / 2) * iw), int((yc + h / 2) * ih))
+            pts = ann.get("points")
+            is_poly = ann.get("annotation_type") in ("polygon", "segment") and pts and len(pts) >= 3
+            return box, ([[float(p[0]) * iw, float(p[1]) * ih] for p in pts] if is_poly else None)
     return None
+
+
+def _word_box_inside_region(anns, region, iw, ih, region_names=None):
+    """The word's box in pixels (x1, y1, x2, y2), or None."""
+    found = _word_box_and_points(anns, region, iw, ih, region_names)
+    return found[0] if found else None
 
 
 def _direct_value_bbox(anns, region_names=None):
@@ -169,7 +180,8 @@ def _dedupe_char_boxes(chars, iou_thresh: float = 0.5):
 
 
 def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=None,
-                            region_names=None, plain_gray=False, word_box_crops=False, tilt_out=None):
+                            region_names=None, plain_gray=False, word_box_crops=False, tilt_out=None,
+                            level_word=False, est_out=None, info_out=None):
     """Cut every annotated text line. Prefers the image's whole "plate"
     region box (stable width, immune to per-character detection noise)
     over the character-box-extent crop; falls back to the extent crop
@@ -203,7 +215,8 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
             rx1, ry1, rx2, ry2 = region_box
             # word_box_crops: train on the word's own box (plus a small margin),
             # not the whole region, so the model sees only "PETROL" / "DIESEL".
-            wb = _word_box_inside_region(anns, region_box, iw, ih, region_names) if word_box_crops else None
+            found = _word_box_and_points(anns, region_box, iw, ih, region_names) if word_box_crops else None
+            wb, word_points = found if found else (None, None)
             if wb:
                 mx, my = int((wb[2] - wb[0]) * 0.1), int((wb[3] - wb[1]) * 0.1)
                 rx1, ry1, rx2, ry2 = wb[0] - mx, wb[1] - my, wb[2] + mx, wb[3] + my
@@ -212,9 +225,26 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
             if x2 - x1 < 2 or y2 - y1 < 2:
                 continue
             raw_crop = gray_full[y1:y2, x1:x2]
+            img_id = img_row["id"]
+            leveled = None
             if tilt_out is not None and wb:
-                tilt_out[img_row["id"]] = _estimate_word_tilt(raw_crop)
-            crops.append((_normalize_line(raw_crop), word, img_row["id"]))
+                estimate = _estimate_word_tilt(raw_crop)
+                poly_angle = _polygon_angle(word_points) if word_points else None
+                tilt_out[img_id] = poly_angle if poly_angle is not None else estimate
+                if est_out is not None and poly_angle is not None:
+                    est_out[img_id] = estimate
+                if level_word and poly_angle is not None:
+                    leveled = _level_word_crop(gray_full, wb, poly_angle)
+                if info_out is not None:
+                    key = "leveled" if leveled is not None else "not_leveled"
+                    info_out[key] = info_out.get(key, 0) + 1
+            if leveled is not None:
+                # the word turned level, tight; plus an upside-down copy (the phone can be
+                # held either way round, and both are still readable)
+                crops.append((_normalize_line(leveled), word, img_id))
+                crops.append((_normalize_line(cv2.rotate(leveled, cv2.ROTATE_180)), word, img_id + "#180"))
+            else:
+                crops.append((_normalize_line(raw_crop), word, img_id))
             if progress and ((idx + 1) % 5 == 0 or idx + 1 == total):
                 progress(idx + 1, total, len(crops))
             continue
@@ -347,6 +377,59 @@ def _estimate_word_tilt(gray_crop: np.ndarray):
     return 0.5 * float(np.degrees(np.arctan2(2 * mu11, mu20 - mu02)))
 
 
+def _polygon_angle(points_px):
+    """Tilt of a word polygon, in degrees (same sign as _estimate_word_tilt: positive =
+    clockwise on the screen): the direction of the long side of the smallest rotated
+    rectangle around the points. None for a polygon that is almost square (no direction)."""
+    pts = np.asarray(points_px, dtype=np.float32)
+    if len(pts) < 3:
+        return None
+    rect = cv2.minAreaRect(pts)
+    (w, h) = rect[1]
+    if min(w, h) < 2 or max(w, h) / min(w, h) < 1.3:
+        return None
+    box = cv2.boxPoints(rect)
+    e0, e1 = box[1] - box[0], box[2] - box[1]
+    edge = e0 if np.hypot(*e0) >= np.hypot(*e1) else e1
+    angle = float(np.degrees(np.arctan2(edge[1], edge[0])))
+    if angle > 90:
+        angle -= 180
+    if angle <= -90:
+        angle += 180
+    return angle
+
+
+def _level_word_crop(gray, box, angle, margin=0.1):
+    """Cuts the word out of the picture and turns it level. box = the word's axis-aligned
+    box (x1, y1, x2, y2) in pixels, angle = its tilt in degrees. The word's own length and
+    height are worked out from the box and the angle, so the crop is tight (plus `margin`
+    on every side) and has no background corners. Training uses the polygon's angle,
+    reading uses the angle estimated from the picture; BOTH use this same function.
+    Returns None when it cannot be done (no angle, too steep, odd shape): the caller then
+    uses the plain box crop."""
+    x1, y1, x2, y2 = box
+    w, h = x2 - x1, y2 - y1
+    if w < 4 or h < 4 or angle is None or abs(angle) > 35:
+        return None
+    theta = np.radians(abs(angle))
+    c, s = float(np.cos(theta)), float(np.sin(theta))
+    den = c * c - s * s
+    if den < 0.3:
+        return None
+    length = (w * c - h * s) / den
+    height = (h * c - w * s) / den
+    if length < 4 or height < 2 or height > length * 1.05:
+        return None
+    out_w, out_h = int(round(length * (1 + 2 * margin))), int(round(height * (1 + 2 * margin)))
+    if out_w < 4 or out_h < 4:
+        return None
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)     # positive angle turns the picture counter-clockwise
+    m[0, 2] += out_w / 2.0 - cx
+    m[1, 2] += out_h / 2.0 - cy
+    return cv2.warpAffine(gray, m, (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 def _tilt_band(tilt):
     """Band number of a tilt in degrees (0 = the most negative band), None if unknown."""
     if tilt is None:
@@ -360,7 +443,7 @@ def _tilt_band_labels():
     return [f"{-TILT_LIMIT + i * TILT_BIN}..{-TILT_LIMIT + (i + 1) * TILT_BIN}" for i in range(n)]
 
 
-def _tilt_report(by_value, tilt_of):
+def _tilt_report(by_value, tilt_of, est_of=None):
     """How the tilt is spread inside each word. by_value: word -> [(image, image_id)].
     If one word sits in other bands than the other, the model can learn the tilt instead
     of the letters -- the warning says so."""
@@ -370,6 +453,8 @@ def _tilt_report(by_value, tilt_of):
     tilts = {v: [] for v in by_value}
     for v, items in by_value.items():
         for _im, img_id in items:
+            if "#" in img_id:
+                continue                         # an upside-down copy of a photo already counted
             t = tilt_of.get(img_id)
             band = _tilt_band(t)
             if band is None:
@@ -392,8 +477,15 @@ def _tilt_report(by_value, tilt_of):
     if overlap < 0.7 or gap > 8:
         warning = (f"The tilt differs between the words (shared {overlap * 100:.0f}%, average tilt differs by {gap:.1f} degrees). "
                    "The model may be learning the tilt instead of the letters. Tick 'Balance the tilt' and add photos at the missing tilts.")
+    # How far the picture-based estimate is from the polygon angle (tells if the phone can
+    # level the word by estimating the tilt itself).
+    errors = [abs(est_of[k] - tilt_of[k]) for k in (est_of or {})
+              if est_of[k] is not None and tilt_of.get(k) is not None]
+    est_error = round(sum(errors) / len(errors), 1) if errors else None
     return {"bands": _tilt_band_labels(), "counts": counts, "unknown": unknown, "mean": mean,
-            "overlap": round(overlap, 3), "gap_degrees": round(gap, 1), "warning": warning}
+            "overlap": round(overlap, 3), "gap_degrees": round(gap, 1), "warning": warning,
+            "estimate_error_degrees": est_error, "estimate_checked": len(errors),
+            "tilt_from": "polygon angle where the word is a polygon, else estimated from the picture"}
 
 
 def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
@@ -425,7 +517,8 @@ def _split_val_blocks(items, name_of, val_ratio, rng, block=10):
     n = len(items)
     n_val = max(1, int(round(n * val_ratio))) if n >= 2 else 0
     if n >= block * 5 and val_ratio > 0:
-        ordered = sorted(items, key=lambda it: str(name_of.get(it[1], "")))
+        # an upside-down copy ("<id>#180") sorts right after its own photo
+        ordered = sorted(items, key=lambda it: str(name_of.get(it[1].split("#")[0], "")) + ("~" if "#" in it[1] else ""))
         every = max(2, int(round(1 / val_ratio)))
         val, test, train = [], [], []
         for i, it in enumerate(ordered):
@@ -523,6 +616,7 @@ def train_value_model(
     plain_gray: bool = False,
     word_box_crops: bool = False,
     balance_tilt: bool = False,
+    level_word: bool = False,
 ):
     """Train the whole-value classifier and export ocr_value.tflite +
     value_labels.txt. Classes = the distinct line texts actually labeled
@@ -567,11 +661,13 @@ def train_value_model(
 
     region_names = {str(c).strip().lower() for c in region_classes} if region_classes else None
     try:
-        tilt_of = {}
+        tilt_of, est_of, level_info = {}, {}, {}
         crops = _line_crops_for_project(img_rows, anns_by_image, progress, focus_color=focus_color,
                                         region_names=region_names, plain_gray=plain_gray,
                                         word_box_crops=word_box_crops,
-                                        tilt_out=tilt_of if word_box_crops else None)
+                                        tilt_out=tilt_of if word_box_crops else None,
+                                        level_word=bool(level_word and word_box_crops),
+                                        est_out=est_of, info_out=level_info)
     except _StopRequested:
         return {"error": "Training stopped by you (while cutting the photos)."}
     by_value = defaultdict(list)
@@ -583,12 +679,13 @@ def train_value_model(
 
     classes = sorted(by_value.keys())
     cls_index = {c: i for i, c in enumerate(classes)}
-    raw_counts = {c: len(v) for c, v in by_value.items()}
+    raw_counts = {c: sum(1 for _im, iid in v if '#' not in iid) for c, v in by_value.items()}   # real photos only
     name_of = {r["id"]: r["filename"] for r in img_rows}       # camera file names carry the time
 
     # How the tilt is spread inside each word (only when training on the word box)
-    tilt_info = _tilt_report(by_value, tilt_of) if (word_box_crops and tilt_of) else None
-    use_balance = bool(balance_tilt and tilt_info)
+    tilt_info = _tilt_report(by_value, tilt_of, est_of) if (word_box_crops and tilt_of) else None
+    used_level = bool(level_word and level_info.get('leveled'))
+    use_balance = bool(balance_tilt and tilt_info and not used_level)   # levelled words have no tilt left to balance
     hard_ids = set(hard_image_ids or [])
 
     try:
@@ -619,7 +716,7 @@ def train_value_model(
             copies = augment_copies * (3 if img_id in hard_ids else 1)
             if use_balance:
                 # equal samples per tilt band for every word (see _tilt_copies)
-                copies = _tilt_copies(copies, value, _tilt_band(tilt_of.get(img_id)), tilt_info["counts"])
+                copies = _tilt_copies(copies, value, _tilt_band(tilt_of.get(img_id.split('#')[0])), tilt_info["counts"])
             x_tr.append(im.astype(np.float32) / 255.0)
             y_tr.append(cls_index[value])
             for _ in range(copies):
@@ -630,8 +727,9 @@ def train_value_model(
                 # training by keying on frame geometry alone instead of
                 # the digit shape, then fails on any new photo where the
                 # badge sits slightly differently in frame.
-                # word crops: the word can be tilted a lot on a phone, so allow up to 25 degrees
-                jittered = _jitter_geometry(im, rng, max_angle=25.0 if word_box_crops else 6.0)
+                # word crops: the word can be tilted a lot on a phone, so allow up to 25 degrees;
+                # a levelled word only needs a small tilt (the phone's own tilt estimate is a few degrees off)
+                jittered = _jitter_geometry(im, rng, max_angle=(8.0 if used_level else 25.0) if word_box_crops else 6.0)
                 x_tr.append(_augment_line(jittered, rng).astype(np.float32) / 255.0)
                 y_tr.append(cls_index[value])
 
@@ -786,6 +884,8 @@ def train_value_model(
         "plain_gray": plain_gray,
         "word_box_crops": word_box_crops,
         "balance_tilt": use_balance,
+        "level_word": used_level,
+        "level_info": level_info,
         "tilt_report": tilt_info,
         "val_split": "blocks of neighbouring photos" if "blocks" in val_split_kinds else "random",
         # which YOLO classes were the detector region / ignored (used when reading)
@@ -807,6 +907,7 @@ def train_value_model(
         "split": {"train": int(len(x_train)), "val": int(len(x_val))},
         "val_split": meta["val_split"],
         "tilt_report": tilt_info, "balance_tilt": use_balance,
+        "level_word": used_level, "level_info": level_info,
         "tflite_size_kb": round(tflite_path.stat().st_size / 1024, 1),
         "low_data_classes": low_data_classes,
         "warning": (

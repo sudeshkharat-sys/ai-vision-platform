@@ -69,6 +69,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
     // (segment model's dot masks reconnected into glyphs, read by the cnn model)
     const [engine, setEngine]     = useState('cnn');
     const [ignoreClasses, setIgnoreClasses] = useState([]);   // classes left out of training
+    const [levelWord, setLevelWord] = useState(false);       // whole word: turn each word level using its polygon
     const [balanceTilt, setBalanceTilt] = useState(false);   // whole word: same number of samples per tilt band for every word
     const [wordBoxCrops, setWordBoxCrops] = useState(false);   // whole word: train on the word box, not the whole region
     const [plainGray, setPlainGray] = useState(true);          // whole word: match the Android app's grayscale
@@ -194,7 +195,8 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     plain_gray: plainGray,
                     word_box_crops: wordBoxCrops,
-                    balance_tilt: wordBoxCrops && balanceTilt,
+                    balance_tilt: wordBoxCrops && balanceTilt && !levelWord,
+                    level_word: wordBoxCrops && levelWord,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
                 : engine === 'crnn'
@@ -494,7 +496,18 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 </span>
                             </label>
                             <label className="ocr-finetune-toggle" style={{ flexBasis: '100%', opacity: wordBoxCrops ? 1 : 0.5 }}>
-                                <input type="checkbox" checked={wordBoxCrops && balanceTilt} disabled={running || !wordBoxCrops}
+                                <input type="checkbox" checked={wordBoxCrops && levelWord} disabled={running || !wordBoxCrops}
+                                    onChange={e => setLevelWord(e.target.checked)} />
+                                <span>
+                                    <b>Level the word (use the polygon)</b> — turns every word level using the polygon you
+                                    drew around it, so the model never sees the tilt. It also trains upside-down copies.
+                                    The words must be drawn as polygons (a plain box has no tilt to remove and is used
+                                    as it is). Reading must level the word the same way: ai-vision's test box does it
+                                    for you; the phone app needs the matching change.
+                                </span>
+                            </label>
+                            <label className="ocr-finetune-toggle" style={{ flexBasis: '100%', opacity: wordBoxCrops && !levelWord ? 1 : 0.5 }}>
+                                <input type="checkbox" checked={wordBoxCrops && balanceTilt && !levelWord} disabled={running || !wordBoxCrops || levelWord}
                                     onChange={e => setBalanceTilt(e.target.checked)} />
                                 <span>
                                     <b>Balance the tilt</b> — measures how much each word is tilted and gives every word the
@@ -882,6 +895,12 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                         {vm.val_split.startsWith('blocks') ? ' (near-identical neighbouring photos stay on the same side, so this score is honest)' : ' (neighbouring photos may be on both sides, so this score can look better than it is)'}.
                                     </p>
                                 )}
+                                {vm?.level_word && (
+                                    <p className="ocr-hint">
+                                        <b>Words levelled with their polygon:</b> {vm.level_info?.leveled ?? 0} photos
+                                        {(vm.level_info?.not_leveled ?? 0) > 0 && <> · {vm.level_info.not_leveled} photos had no polygon (plain box) and were used as they are</>}.
+                                    </p>
+                                )}
                                 {vm?.tilt_report && (
                                     <div className="ocr-hint" style={{ marginTop: 8 }}>
                                         <b>Tilt check</b> (degrees, estimated from the picture; photos per tilt band){vm.balance_tilt ? ' · balanced for training' : ''}
@@ -906,6 +925,12 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                         {vm.tilt_report.warning
                                             ? <div style={{ color: '#b45309', marginTop: 6, fontWeight: 600 }}>{vm.tilt_report.warning}</div>
                                             : <div style={{ marginTop: 6 }}>The tilt is spread about the same for every word.</div>}
+                                        {vm.tilt_report.estimate_error_degrees != null && (
+                                            <div style={{ marginTop: 6 }}>
+                                                The tilt guessed from the picture alone is off by <b>{vm.tilt_report.estimate_error_degrees}°</b> on average
+                                                compared with your polygons ({vm.tilt_report.estimate_checked} words). Under about 5° the phone can level the word by itself.
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                                 <div className="ocr-downloads">
