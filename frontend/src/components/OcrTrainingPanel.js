@@ -195,7 +195,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                     ignore_classes: ignoreClasses.length ? ignoreClasses : null,
                     plain_gray: plainGray,
                     word_box_crops: wordBoxCrops,
-                    balance_tilt: wordBoxCrops && balanceTilt && !levelWord,
+                    balance_tilt: wordBoxCrops && balanceTilt,
                     level_word: wordBoxCrops && levelWord,
                     ...(hardImageIds?.length ? { hard_image_ids: hardImageIds } : {}),
                 })
@@ -506,13 +506,15 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                     for you; the phone app needs the matching change.
                                 </span>
                             </label>
-                            <label className="ocr-finetune-toggle" style={{ flexBasis: '100%', opacity: wordBoxCrops && !levelWord ? 1 : 0.5 }}>
-                                <input type="checkbox" checked={wordBoxCrops && balanceTilt && !levelWord} disabled={running || !wordBoxCrops || levelWord}
+                            <label className="ocr-finetune-toggle" style={{ flexBasis: '100%', opacity: wordBoxCrops ? 1 : 0.5 }}>
+                                <input type="checkbox" checked={wordBoxCrops && balanceTilt} disabled={running || !wordBoxCrops}
                                     onChange={e => setBalanceTilt(e.target.checked)} />
                                 <span>
                                     <b>Balance the tilt</b> — measures how much each word is tilted and gives every word the
                                     same number of training samples in every tilt band, so the model cannot learn the tilt
-                                    instead of the letters. Needs "Train on the word box". The tilt check below is shown
+                                    instead of the letters. Needs "Train on the word box". Works together with "Level the word":
+                                    then it balances the tilt that is left (levelled words count as level, photos that could
+                                    not be levelled keep their own tilt). The tilt check below is shown
                                     after every training that uses the word box, ticked or not.
                                 </span>
                             </label>

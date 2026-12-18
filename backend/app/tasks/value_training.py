@@ -484,7 +484,7 @@ def _tilt_band_labels():
     return [f"{-TILT_LIMIT + i * TILT_BIN}..{-TILT_LIMIT + (i + 1) * TILT_BIN}" for i in range(n)]
 
 
-def _tilt_report(by_value, tilt_of, est_of=None):
+def _tilt_report(by_value, tilt_of, est_of=None, error_ref=None):
     """How the tilt is spread inside each word. by_value: word -> [(image, image_id)].
     If one word sits in other bands than the other, the model can learn the tilt instead
     of the letters -- the warning says so."""
@@ -520,8 +520,9 @@ def _tilt_report(by_value, tilt_of, est_of=None):
                    "The model may be learning the tilt instead of the letters. Tick 'Balance the tilt' and add photos at the missing tilts.")
     # How far the picture-based estimate is from the polygon angle (tells if the phone can
     # level the word by estimating the tilt itself).
-    errors = [abs(est_of[k] - tilt_of[k]) for k in (est_of or {})
-              if est_of[k] is not None and tilt_of.get(k) is not None]
+    ref = error_ref if error_ref is not None else tilt_of      # the polygon angles, before any levelling
+    errors = [abs(est_of[k] - ref[k]) for k in (est_of or {})
+              if est_of[k] is not None and ref.get(k) is not None]
     est_error = round(sum(errors) / len(errors), 1) if errors else None
     est_median = round(sorted(errors)[len(errors) // 2], 1) if errors else None
     def within(limit):
@@ -532,7 +533,9 @@ def _tilt_report(by_value, tilt_of, est_of=None):
             "estimate_median_degrees": est_median,
             "estimate_within_5_pct": within(5), "estimate_within_10_pct": within(10),
             "estimate_within_20_pct": within(20),
-            "tilt_from": "polygon angle where the word is a polygon, else estimated from the picture"}
+            "tilt_from": ("tilt LEFT after levelling: 0 for a word levelled with its polygon, else the tilt of the photo"
+                          if error_ref is not None else
+                          "polygon angle where the word is a polygon, else estimated from the picture")}
 
 
 def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
@@ -730,9 +733,16 @@ def train_value_model(
     name_of = {r["id"]: r["filename"] for r in img_rows}       # camera file names carry the time
 
     # How the tilt is spread inside each word (only when training on the word box)
-    tilt_info = _tilt_report(by_value, tilt_of, est_of) if (word_box_crops and tilt_of) else None
     used_level = bool(level_word and level_info.get('leveled'))
-    use_balance = bool(balance_tilt and tilt_info and not used_level)   # levelled words have no tilt left to balance
+    # With "Level the word" some photos are turned level (no tilt left) and the rest (no polygon,
+    # too steep, odd shape) keep their tilt. Balancing must look at the tilt LEFT in each crop:
+    # 0 for a levelled word, the photo's own tilt for the others. A levelled photo has an
+    # upside-down copy with the id "<id>#180"; that is how they are told apart.
+    leveled_ids = {i.split('#')[0] for v in by_value for _im, i in by_value[v] if i.endswith('#180')}
+    left_tilt = {k: (0.0 if k in leveled_ids else t) for k, t in tilt_of.items()} if used_level else tilt_of
+    tilt_info = (_tilt_report(by_value, left_tilt, est_of, error_ref=tilt_of if used_level else None)
+                 if (word_box_crops and tilt_of) else None)
+    use_balance = bool(balance_tilt and tilt_info)
     hard_ids = set(hard_image_ids or [])
 
     try:
@@ -763,7 +773,7 @@ def train_value_model(
             copies = augment_copies * (3 if img_id in hard_ids else 1)
             if use_balance:
                 # equal samples per tilt band for every word (see _tilt_copies)
-                copies = _tilt_copies(copies, value, _tilt_band(tilt_of.get(img_id.split('#')[0])), tilt_info["counts"])
+                copies = _tilt_copies(copies, value, _tilt_band(left_tilt.get(img_id.split('#')[0])), tilt_info["counts"])
             x_tr.append(im.astype(np.float32) / 255.0)
             y_tr.append(cls_index[value])
             for _ in range(copies):
