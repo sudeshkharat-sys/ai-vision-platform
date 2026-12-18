@@ -897,8 +897,14 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 )}
                                 {vm?.level_word && (
                                     <p className="ocr-hint">
-                                        <b>Words levelled with their polygon:</b> {vm.level_info?.leveled ?? 0} photos
-                                        {(vm.level_info?.not_leveled ?? 0) > 0 && <> · {vm.level_info.not_leveled} photos had no polygon (plain box) and were used as they are</>}.
+                                        <b>Words levelled with their polygon:</b> {vm.level_info?.leveled ?? 0} photos.
+                                        {[['no_polygon', 'drawn as a plain box (no polygon)'],
+                                          ['polygon_no_direction', 'polygon almost square (no long side)'],
+                                          ['too_steep', 'tilted more than 35°'],
+                                          ['odd_shape', 'polygon shape did not fit a straight word'],
+                                          ['other', 'other reason']]
+                                            .filter(([k]) => (vm.level_info?.[k] ?? 0) > 0)
+                                            .map(([k, label]) => <div key={k}>· {vm.level_info[k]} photos not levelled, {label}: used as they are</div>)}
                                     </p>
                                 )}
                                 {vm?.tilt_report && (
@@ -927,8 +933,10 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                             : <div style={{ marginTop: 6 }}>The tilt is spread about the same for every word.</div>}
                                         {vm.tilt_report.estimate_error_degrees != null && (
                                             <div style={{ marginTop: 6 }}>
-                                                The tilt guessed from the picture alone is off by <b>{vm.tilt_report.estimate_error_degrees}°</b> on average
-                                                compared with your polygons ({vm.tilt_report.estimate_checked} words). Under about 5° the phone can level the word by itself.
+                                                The tilt guessed from the picture alone, compared with your polygons ({vm.tilt_report.estimate_checked} words):
+                                                off by <b>{vm.tilt_report.estimate_median_degrees}°</b> in the middle (median), <b>{vm.tilt_report.estimate_error_degrees}°</b> on average.
+                                                Within 5°: <b>{vm.tilt_report.estimate_within_5_pct}%</b> · within 10°: <b>{vm.tilt_report.estimate_within_10_pct}%</b> · within 20°: <b>{vm.tilt_report.estimate_within_20_pct}%</b>.
+                                                The phone can level the word by itself only if almost all are within 5-10°.
                                             </div>
                                         )}
                                     </div>

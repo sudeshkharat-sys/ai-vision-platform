@@ -233,10 +233,18 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
                 tilt_out[img_id] = poly_angle if poly_angle is not None else estimate
                 if est_out is not None and poly_angle is not None:
                     est_out[img_id] = estimate
+                why = {}
                 if level_word and poly_angle is not None:
-                    leveled = _level_word_crop(gray_full, wb, poly_angle)
+                    leveled = _level_word_crop(gray_full, wb, poly_angle, why=why)
                 if info_out is not None:
-                    key = "leveled" if leveled is not None else "not_leveled"
+                    if leveled is not None:
+                        key = "leveled"
+                    elif not word_points:
+                        key = "no_polygon"            # drawn as a plain box
+                    elif poly_angle is None:
+                        key = "polygon_no_direction"  # polygon almost square: no long side
+                    else:
+                        key = why.get("reason", "other")   # too_steep / odd_shape
                     info_out[key] = info_out.get(key, 0) + 1
             if leveled is not None:
                 # the word turned level, tight; plus an upside-down copy (the phone can be
@@ -399,7 +407,7 @@ def _polygon_angle(points_px):
     return angle
 
 
-def _level_word_crop(gray, box, angle, margin=0.1):
+def _level_word_crop(gray, box, angle, margin=0.1, why=None):
     """Cuts the word out of the picture and turns it level. box = the word's axis-aligned
     box (x1, y1, x2, y2) in pixels, angle = its tilt in degrees. The word's own length and
     height are worked out from the box and the angle, so the crop is tight (plus `margin`
@@ -407,22 +415,31 @@ def _level_word_crop(gray, box, angle, margin=0.1):
     reading uses the angle estimated from the picture; BOTH use this same function.
     Returns None when it cannot be done (no angle, too steep, odd shape): the caller then
     uses the plain box crop."""
+    def fail(reason):
+        if why is not None:
+            why["reason"] = reason           # tells the caller (and the training report) why
+        return None
+
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
-    if w < 4 or h < 4 or angle is None or abs(angle) > 35:
-        return None
+    if angle is None:
+        return fail("no_angle")
+    if w < 4 or h < 4:
+        return fail("odd_shape")
+    if abs(angle) > 35:
+        return fail("too_steep")
     theta = np.radians(abs(angle))
     c, s = float(np.cos(theta)), float(np.sin(theta))
     den = c * c - s * s
     if den < 0.3:
-        return None
+        return fail("too_steep")
     length = (w * c - h * s) / den
     height = (h * c - w * s) / den
     if length < 4 or height < 2 or height > length * 1.05:
-        return None
+        return fail("odd_shape")
     out_w, out_h = int(round(length * (1 + 2 * margin))), int(round(height * (1 + 2 * margin)))
     if out_w < 4 or out_h < 4:
-        return None
+        return fail("odd_shape")
     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
     m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)     # positive angle turns the picture counter-clockwise
     m[0, 2] += out_w / 2.0 - cx
@@ -482,9 +499,15 @@ def _tilt_report(by_value, tilt_of, est_of=None):
     errors = [abs(est_of[k] - tilt_of[k]) for k in (est_of or {})
               if est_of[k] is not None and tilt_of.get(k) is not None]
     est_error = round(sum(errors) / len(errors), 1) if errors else None
+    est_median = round(sorted(errors)[len(errors) // 2], 1) if errors else None
+    def within(limit):
+        return round(100 * sum(1 for e in errors if e <= limit) / len(errors)) if errors else None
     return {"bands": _tilt_band_labels(), "counts": counts, "unknown": unknown, "mean": mean,
             "overlap": round(overlap, 3), "gap_degrees": round(gap, 1), "warning": warning,
             "estimate_error_degrees": est_error, "estimate_checked": len(errors),
+            "estimate_median_degrees": est_median,
+            "estimate_within_5_pct": within(5), "estimate_within_10_pct": within(10),
+            "estimate_within_20_pct": within(20),
             "tilt_from": "polygon angle where the word is a polygon, else estimated from the picture"}
 
 
