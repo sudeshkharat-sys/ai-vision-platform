@@ -1679,10 +1679,8 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         # Model trained with "Level the word": turn the word level the same way as in training.
         # The tilt is estimated from the picture here (training used the polygon's angle).
         if _value_meta(project_id).get("level_word"):
-            from ..tasks.value_training import _estimate_word_tilt, _level_word_crop
-            plain_word = gray[max(0, wy):wy + wh, max(0, wx):wx + ww]
-            level_angle = _estimate_word_tilt(plain_word)
-            leveled_crop = _level_word_crop(gray, (wx, wy, wx + ww, wy + wh), level_angle)
+            from ..tasks.value_training import _level_by_estimate
+            leveled_crop, level_angle, _turned_first = _level_by_estimate(gray, (wx, wy, wx + ww, wy + wh))
         # Safe tilt: if the word's tilt is in a band where Petrol and Diesel did NOT both have
         # enough training photos, turn the word to the nearest band where they did.
         from ..tasks.value_training import (_safe_tilt_bands, _safe_target_angle, _tilt_level_crop,

@@ -920,6 +920,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                 {vm?.level_word && (
                                     <p className="ocr-hint">
                                         <b>Words levelled with their polygon:</b> {vm.level_info?.leveled ?? 0} photos.
+                                        {(vm.level_info?.leveled_auto ?? 0) > 0 && <div>· <b>{vm.level_info.leveled_auto}</b> more photos levelled with the tilt estimated from the picture (no usable polygon), the same way the reader does it</div>}
                                         {[['no_polygon', 'drawn as a plain box (no polygon)'],
                                           ['polygon_is_box', 'converted to a polygon but still the straight box (corners not moved onto the word)'],
                                           ['polygon_no_direction', 'polygon almost square (no long side)'],

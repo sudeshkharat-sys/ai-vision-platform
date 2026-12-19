@@ -239,8 +239,17 @@ def _line_crops_for_project(img_rows, anns_by_image, progress=None, focus_color=
                 why = {}
                 if level_word and poly_angle is not None:
                     leveled = _level_word_crop(gray_full, wb, poly_angle, why=why)
+                auto = False
+                if level_word and leveled is None:
+                    # No usable polygon (plain box, or a polygon that is still the straight box):
+                    # level the word with the tilt estimated from the picture, exactly like the
+                    # reader does later, so training and reading see the same kind of crop.
+                    leveled, _auto_tilt, _turned = _level_by_estimate(gray_full, wb)
+                    auto = leveled is not None
                 if info_out is not None:
-                    if leveled is not None:
+                    if auto:
+                        key = "leveled_auto"          # levelled with the picture estimate
+                    elif leveled is not None:
                         key = "leveled"
                     elif polygon_is_box:
                         key = "polygon_is_box"        # converted to a polygon but the corners were not moved
@@ -369,25 +378,65 @@ TILT_LIMIT = 40      # tilts beyond +-40 share the two outer bands
 
 
 def _estimate_word_tilt(gray_crop: np.ndarray):
-    """Rough tilt of the text in a word crop, in degrees (0 = level, positive = clockwise
-    on the screen). It is only an estimate (about +-5 degrees): the text pixels are found
-    with Otsu and the angle of their main direction is taken. Returns None when the crop
-    has too little text, or the text is too round to have a direction."""
+    """Tilt of the text in a word crop, in degrees (0 = level, positive = clockwise on the
+    screen), or None when it cannot be told.
+
+    Method (row-projection search): the text pixels are found with Otsu. Then every angle from
+    -90 to +89 degrees is tried: the text pixels are projected onto rows as if the word were
+    turned by that angle, and the angle where the pixels pile up in the fewest rows (the
+    sharpest text lines) wins. This is steadier than the old "main direction of the pixels"
+    method, which was often far off when glare or a dark edge was in the crop.
+    The same steps are used by the phone app (LineNormalizer.estimateWordTilt)."""
     if gray_crop is None or gray_crop.size == 0:
         return None
     g = cv2.GaussianBlur(gray_crop, (3, 3), 0)
     _t, bw = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     if cv2.countNonZero(bw) > bw.size / 2:
         bw = 255 - bw                        # the text is the smaller part
-    m = cv2.moments(bw, binaryImage=True)
-    if m["m00"] < 30:
+    ys, xs = np.nonzero(bw)
+    if len(xs) < 30:
         return None
-    mu20, mu02, mu11 = m["mu20"] / m["m00"], m["mu02"] / m["m00"], m["mu11"] / m["m00"]
-    root = ((mu20 - mu02) ** 2 + 4 * mu11 ** 2) ** 0.5
-    long_axis, short_axis = (mu20 + mu02 + root) / 2, (mu20 + mu02 - root) / 2
-    if short_axis <= 0 or long_axis / short_axis < 1.5:
+    if len(xs) > 3000:                       # keep it fast: 3000 evenly spread text pixels are enough
+        pick = np.linspace(0, len(xs) - 1, 3000).astype(int)
+        xs, ys = xs[pick], ys[pick]
+    x = xs.astype(np.float64) - xs.mean()
+    y = ys.astype(np.float64) - ys.mean()
+    span = max(float(xs.max() - xs.min()), float(ys.max() - ys.min()), 1.0)
+    bin_size = span / 60.0
+    scores = []
+    for a in range(-90, 90):
+        th = np.radians(a)
+        row = -np.sin(th) * x + np.cos(th) * y          # which text line a pixel falls on after turning by a
+        idx = np.floor((row + 2 * span) / bin_size).astype(np.int64)
+        counts = np.bincount(idx)
+        scores.append(float(np.sum(counts.astype(np.float64) ** 2)))
+    scores = np.array(scores)
+    best = int(np.argmax(scores))
+    if scores[best] < 1.15 * float(np.mean(scores)):    # no clear text lines (round blob, empty crop)
         return None
-    return 0.5 * float(np.degrees(np.arctan2(2 * mu11, mu20 - mu02)))
+    return float(best - 90)
+
+
+def _level_by_estimate(gray, box):
+    """Levels a word using the tilt ESTIMATED from the picture (no polygon needed).
+    box = the word's axis-aligned box (x1, y1, x2, y2) in pixels. A nearly vertical word
+    (tilt over 35) is turned 90 degrees first, then levelled, like the phone app does.
+    Returns (levelled crop or None, tilt, turned_first)."""
+    h, w = gray.shape[:2]
+    x1, y1 = max(0, int(round(box[0]))), max(0, int(round(box[1])))
+    x2, y2 = min(w, int(round(box[2]))), min(h, int(round(box[3])))
+    if x2 - x1 < 4 or y2 - y1 < 4:
+        return None, None, False
+    plain = gray[y1:y2, x1:x2]
+    tilt = _estimate_word_tilt(plain)
+    levelled = _level_word_crop(gray, (x1, y1, x2, y2), tilt)
+    if levelled is None and tilt is not None and abs(tilt) > 35:
+        side = cv2.rotate(plain, cv2.ROTATE_90_CLOCKWISE)
+        tilt2 = _estimate_word_tilt(side)
+        levelled2 = _level_word_crop(side, (0, 0, side.shape[1], side.shape[0]), tilt2)
+        if levelled2 is not None:
+            return levelled2, tilt2, True
+    return levelled, tilt, False
 
 
 def _polygon_is_plain_box(points_px, box):
@@ -553,8 +602,9 @@ def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
     return int(min(base_copies * 4, max(1, round(base_copies * max(per_word) / mine))))
 
 
-def _safe_tilt_bands(tilt_report, min_photos=5):
-    """Tilt bands where EVERY word (Petrol and Diesel) has enough training photos.
+def _safe_tilt_bands(tilt_report, min_photos=5, min_ratio=0.4):
+    """Tilt bands where EVERY word (Petrol and Diesel) has enough training photos AND the words
+    are about equally common (the smaller count is at least min_ratio of the bigger).
     Only there the model has learned the letters, not the tilt. Taken from the tilt table
     that training saves in value_meta.json, so old models work too (no retraining)."""
     counts = (tilt_report or {}).get("counts") or {}
@@ -563,7 +613,10 @@ def _safe_tilt_bands(tilt_report, min_photos=5):
     n_bands = (2 * TILT_LIMIT) // TILT_BIN
     safe = []
     for b in range(n_bands):
-        if all(c[b] >= max(min_photos, 0.1 * max(c)) for c in counts.values()):
+        in_band = [c[b] for c in counts.values()]
+        enough = all(c[b] >= max(min_photos, 0.1 * max(c)) for c in counts.values())
+        balanced = min(in_band) >= min_ratio * max(in_band)       # e.g. 585 vs 92 is NOT balanced
+        if enough and balanced:
             safe.append(b)
     return safe
 
