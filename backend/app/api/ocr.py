@@ -1650,7 +1650,7 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
         else:
             line_regions = [(0, 0, gray.shape[1], gray.shape[0])]
 
-    leveled_crop, level_angle = None, None
+    leveled_crop, level_angle, turned_to = None, None, None
     # Model trained on the word box (cap -> word): find the word box (box-only
     # detector, class e.g. "word") inside the region and read only that crop,
     # the same crop the model was trained on. No word box = say so, do not guess.
@@ -1677,6 +1677,24 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
             plain_word = gray[max(0, wy):wy + wh, max(0, wx):wx + ww]
             level_angle = _estimate_word_tilt(plain_word)
             leveled_crop = _level_word_crop(gray, (wx, wy, wx + ww, wy + wh), level_angle)
+        # Safe tilt: if the word's tilt is in a band where Petrol and Diesel did NOT both have
+        # enough training photos, turn the word to the nearest band where they did.
+        from ..tasks.value_training import (_safe_tilt_bands, _safe_target_angle, _tilt_level_crop,
+                                            _estimate_word_tilt, _level_word_crop)
+        safe_bands = _safe_tilt_bands(_value_meta(project_id).get("tilt_report"))
+        if safe_bands:
+            if leveled_crop is not None:
+                tilt_now = 0.0                       # already level
+            else:
+                tilt_now = _estimate_word_tilt(gray[max(0, wy):wy + wh, max(0, wx):wx + ww])
+            target = _safe_target_angle(tilt_now, safe_bands)
+            if target is not None:
+                level_base = leveled_crop
+                if level_base is None:
+                    level_base = _level_word_crop(gray, (wx, wy, wx + ww, wy + wh), tilt_now)
+                if level_base is not None:
+                    leveled_crop = _tilt_level_crop(level_base, target)
+                    turned_to = round(target, 1)
 
     results, text_lines = [], []
     for (x, y, w, h) in line_regions:
@@ -1711,6 +1729,7 @@ def _predict_with_value(project_id: str, img: np.ndarray, gray: np.ndarray):
     return {"text": "".join(text_lines), "characters": results, "preview": preview,
             "level_angle": (round(level_angle, 1) if level_angle is not None else None),
             "leveled": leveled_crop is not None,
+            "turned_to_safe_tilt": turned_to,
             "num_found": len(text_lines), "engine": "value",
             "detector": "yolo" if region_source != "full_frame" else "full_frame",
             "region_source": region_source, "known_values": labels}

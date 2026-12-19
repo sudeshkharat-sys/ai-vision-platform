@@ -553,6 +553,38 @@ def _tilt_copies(base_copies: int, value: str, band, counts: dict) -> int:
     return int(min(base_copies * 4, max(1, round(base_copies * max(per_word) / mine))))
 
 
+def _safe_tilt_bands(tilt_report, min_photos=5):
+    """Tilt bands where EVERY word (Petrol and Diesel) has enough training photos.
+    Only there the model has learned the letters, not the tilt. Taken from the tilt table
+    that training saves in value_meta.json, so old models work too (no retraining)."""
+    counts = (tilt_report or {}).get("counts") or {}
+    if len(counts) < 2:
+        return []
+    n_bands = (2 * TILT_LIMIT) // TILT_BIN
+    safe = []
+    for b in range(n_bands):
+        if all(c[b] >= max(min_photos, 0.1 * max(c)) for c in counts.values()):
+            safe.append(b)
+    return safe
+
+
+def _safe_target_angle(tilt, safe_bands):
+    """If the tilt is already in a safe band (or unknown) returns None = leave it.
+    Otherwise returns the middle angle of the nearest safe band = where to turn the word to."""
+    if tilt is None or not safe_bands or _tilt_band(tilt) in safe_bands:
+        return None
+    centers = [-TILT_LIMIT + (b + 0.5) * TILT_BIN for b in safe_bands]
+    return min(centers, key=lambda c: abs(c - tilt))
+
+
+def _tilt_level_crop(level_crop, target_angle):
+    """Takes a LEVEL word crop and tilts it to target_angle (same sign as the tilt
+    estimate: positive = clockwise on the screen)."""
+    h, w = level_crop.shape[:2]
+    m = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), -target_angle, 1.0)
+    return cv2.warpAffine(level_crop, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 def _split_val_blocks(items, name_of, val_ratio, rng, block=10):
     """Leak-free split of ONE word's photos. items: [(image, image_id)].
     Photos taken one after another are almost identical, so a random split puts copies
