@@ -924,7 +924,7 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                         {[['no_polygon', 'drawn as a plain box (no polygon)'],
                                           ['polygon_is_box', 'converted to a polygon but still the straight box (corners not moved onto the word)'],
                                           ['polygon_no_direction', 'polygon almost square (no long side)'],
-                                          ['too_steep', 'tilted more than 35°'],
+                                          ['too_steep', 'tilted more than 60° (these get turned 90° first when read)'],
                                           ['odd_shape', 'polygon shape did not fit a straight word'],
                                           ['other', 'other reason']]
                                             .filter(([k]) => (vm.level_info?.[k] ?? 0) > 0)

@@ -500,12 +500,16 @@ def _level_word_crop(gray, box, angle, margin=0.1, why=None):
     if w < 4 or h < 4:
         return fail("odd_shape")
     if abs(angle) > 35:
+        # the box formula below cannot work this steep (at 45 degrees the box is as wide as it is
+        # tall): measure the word from its text pixels instead. Over 60 the caller turns it 90 first.
+        if abs(angle) <= 60:
+            return _level_word_crop_text(gray, box, angle, margin, why)
         return fail("too_steep")
     theta = np.radians(abs(angle))
     c, s = float(np.cos(theta)), float(np.sin(theta))
     den = c * c - s * s
     if den < 0.3:
-        return fail("too_steep")
+        return _level_word_crop_text(gray, box, angle, margin, why)
     length = (w * c - h * s) / den
     height = (h * c - w * s) / den
     if length < 4 or height < 2 or height > length * 1.05:
@@ -515,6 +519,52 @@ def _level_word_crop(gray, box, angle, margin=0.1, why=None):
         return fail("odd_shape")
     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
     m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)     # positive angle turns the picture counter-clockwise
+    m[0, 2] += out_w / 2.0 - cx
+    m[1, 2] += out_h / 2.0 - cy
+    return cv2.warpAffine(gray, m, (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def _level_word_crop_text(gray, box, angle, margin=0.1, why=None):
+    """Levels a STEEP word (35..60 degrees) when the box formula of `_level_word_crop` cannot be used.
+    The word's length and height are measured from its text pixels (Otsu, smaller part) along and
+    across the tilt; the crop is centred on those pixels. Same output as `_level_word_crop`: a tight,
+    level word plus `margin` on every side. Port: LineNormalizer._levelWordCropByText (phone app)."""
+    def fail(reason):
+        if why is not None:
+            why["reason"] = reason
+        return None
+
+    h_img, w_img = gray.shape[:2]
+    x1, y1 = max(0, int(round(box[0]))), max(0, int(round(box[1])))
+    x2, y2 = min(w_img, int(round(box[2]))), min(h_img, int(round(box[3])))
+    w, h = x2 - x1, y2 - y1
+    if w < 4 or h < 4:
+        return fail("odd_shape")
+    plain = gray[y1:y2, x1:x2]
+    g = cv2.GaussianBlur(plain, (3, 3), 0)
+    _t, bw = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if cv2.countNonZero(bw) > bw.size / 2:
+        bw = 255 - bw
+    ys, xs = np.nonzero(bw)
+    if len(xs) < 30:
+        return fail("odd_shape")
+    th = np.radians(angle)
+    c, s = float(np.cos(th)), float(np.sin(th))
+    cx0, cy0 = w / 2.0, h / 2.0
+    dx, dy = xs - cx0, ys - cy0
+    u = dx * c + dy * s                    # along the text
+    v = -dx * s + dy * c                   # across the text
+    u1, u2 = np.percentile(u, [1, 99])
+    v1, v2 = np.percentile(v, [1, 99])
+    length, height = float(u2 - u1), float(v2 - v1)
+    if length < 4 or height < 2 or height > length * 1.05:
+        return fail("odd_shape")
+    uc, vc = (u1 + u2) / 2.0, (v1 + v2) / 2.0
+    cx, cy = x1 + cx0 + uc * c - vc * s, y1 + cy0 + uc * s + vc * c
+    out_w, out_h = int(round(length * (1 + 2 * margin))), int(round(height * (1 + 2 * margin)))
+    if out_w < 4 or out_h < 4:
+        return fail("odd_shape")
+    m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)
     m[0, 2] += out_w / 2.0 - cx
     m[1, 2] += out_h / 2.0 - cy
     return cv2.warpAffine(gray, m, (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
