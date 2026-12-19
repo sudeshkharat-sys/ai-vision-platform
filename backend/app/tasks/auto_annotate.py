@@ -246,9 +246,10 @@ def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
             try:
                 predict_input = str(real_path)
                 if model_uses_preprocess:
-                    img = cv2.imread(str(real_path))
-                    if img is not None:
-                        predict_input = clahe_gamma_sharpen(img)
+                    # own name: `img` is the database row (img["id"] is used below)
+                    frame = cv2.imread(str(real_path))
+                    if frame is not None:
+                        predict_input = clahe_gamma_sharpen(frame)
                 results = model.predict(
                     predict_input, conf=conf, verbose=False,
                     augment=use_tta,
