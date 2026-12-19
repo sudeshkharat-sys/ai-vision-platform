@@ -983,6 +983,36 @@ def train_value_model(
     }
     (out_dir / "value_meta.json").write_text(json.dumps(meta, indent=2))
 
+    # Training history: one short line per training, kept in value_runs.json. value_meta.json
+    # is overwritten by every training, so without this file the earlier results are lost.
+    try:
+        runs_path = out_dir / "value_runs.json"
+        try:
+            runs = json.loads(runs_path.read_text())
+        except Exception:
+            runs = []
+        trained_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        meta["trained_at"] = trained_at
+        (out_dir / "value_meta.json").write_text(json.dumps(meta, indent=2))
+        runs.append({
+            "run": len(runs) + 1,
+            "trained_at": trained_at,
+            "classes": classes,
+            "raw_counts": raw_counts,
+            "val_accuracy": meta["val_accuracy"],
+            "test_accuracy": meta["test_accuracy"],
+            "test_photos": meta["test_photos"],
+            "per_class_test_accuracy": meta["per_class_test_accuracy"],
+            "test_confusions": meta["test_confusions"],
+            "epochs_run": meta["epochs_run"],
+            "options": {"word_box_crops": word_box_crops, "level_word": used_level,
+                        "balance_tilt": use_balance, "plain_gray": plain_gray},
+            "tilt_overlap": (tilt_info or {}).get("overlap"),
+        })
+        runs_path.write_text(json.dumps(runs, indent=2))
+    except Exception as e:      # the history must never break a finished training
+        print(f"[value_training] could not write the training history: {e}")
+
     return {
         "status": "success", "engine": "value",
         "model_path": str(tflite_path), "classes": classes,

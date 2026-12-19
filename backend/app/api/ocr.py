@@ -338,10 +338,16 @@ async def get_ocr_model_status(
             value_meta = json.loads((value_dir / VALUE_FILES["value_meta"]).read_text())
         except Exception:
             value_meta = None
+    value_runs = []
+    try:
+        value_runs = json.loads((value_dir / "value_runs.json").read_text())
+    except Exception:
+        value_runs = []
     value_status = {
         "has_model": value_files["value_tflite"]["exists"] or (value_dir / "ocr_value.keras").exists(),
         "files": value_files,
         "meta": value_meta,
+        "runs": value_runs,
     }
 
     # CRNN line-recognizer artifacts

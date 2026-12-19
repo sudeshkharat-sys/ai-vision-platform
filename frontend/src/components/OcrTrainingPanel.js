@@ -891,6 +891,26 @@ const OcrTrainingPanel = ({ project, onClose }) => {
                                         {Object.entries(perClass).map(([w, a]) => `${w}: ${pct(a)}`).join('  ·  ')}
                                     </p>
                                 )}
+                                {(modelInfo?.value?.runs || []).length > 0 && (
+                                    <div className="ocr-hint">
+                                        <b>Training history</b> ({modelInfo.value.runs.length} trainings, newest first)
+                                        <table style={{ width: '100%', fontSize: 12, marginTop: 4 }}>
+                                            <thead><tr><th align="left">#</th><th align="left">When</th><th align="left">Final test</th><th align="left">Per word</th><th align="left">Options</th><th align="left">Mistakes</th></tr></thead>
+                                            <tbody>
+                                                {[...modelInfo.value.runs].reverse().map(r => (
+                                                    <tr key={r.run}>
+                                                        <td>{r.run}</td>
+                                                        <td>{r.trained_at}</td>
+                                                        <td>{r.test_accuracy != null ? `${pct(r.test_accuracy)} (${r.test_photos} photos)` : 'no test'}</td>
+                                                        <td>{Object.entries(r.per_class_test_accuracy || {}).map(([w, a]) => `${w}: ${pct(a)}`).join(' · ') || '—'}</td>
+                                                        <td>{[r.options?.word_box_crops && 'word box', r.options?.level_word && 'level', r.options?.balance_tilt && 'balance tilt'].filter(Boolean).join(', ') || '—'}</td>
+                                                        <td>{(r.test_confusions || []).map(c => `${c.pair} ×${c.count}`).join(', ') || '—'}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
                                 {vm?.val_split && (
                                     <p className="ocr-hint">
                                         Held-out photos were picked as <b>{vm.val_split}</b>
