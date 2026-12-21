@@ -5,7 +5,7 @@ from pathlib import Path
 from . import crash_logs
 crash_logs.setup("backend")  # crash + RAM/GPU logs in logs/
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -84,7 +84,15 @@ async def lifespan(app: FastAPI):
     await _purge_stale_tasks()
     yield
 
-app = FastAPI(title="AI Vision Platform", lifespan=lifespan)
+# VAPT: API docs (/docs, /openapi.json) are off unless ENABLE_API_DOCS=true
+_docs_on = os.environ.get("ENABLE_API_DOCS", "false").lower() == "true"
+app = FastAPI(
+    title="AI Vision Platform",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs_on else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _docs_on else None,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -138,8 +146,16 @@ if os.environ.get("EXE_MODE") == "true" and _frontend_dir:
     # SPA catch-all: every non-API path returns index.html
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        index = _frontend_dir / "index.html"
-        return FileResponse(str(index))
+        # API docs paths must be a real 404 when docs are off
+        if full_path.strip("/").lower() in {"docs", "redoc", "openapi.json"} and not _docs_on:
+            raise HTTPException(status_code=404, detail="Not Found")
+        # VAPT path traversal guard: "/%2fetc%2fpasswd" must not leave the build folder.
+        # Only serve a real file if it is still inside the frontend build folder.
+        file_path = (_frontend_dir / full_path).resolve()
+        if file_path.is_relative_to(_frontend_dir.resolve()) and file_path.is_file():
+            return FileResponse(str(file_path))
+        # Anything else: index.html (React handles the route)
+        return FileResponse(str(_frontend_dir / "index.html"))
 
 else:
     @app.get("/health")

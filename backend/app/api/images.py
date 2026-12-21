@@ -29,6 +29,8 @@ import logging
 import tempfile
 from PIL import Image as PILImage
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/images", tags=["images"])
 
 # Formats browsers decode natively. PIL reads many more (TIFF, PPM, ...),
@@ -347,7 +349,8 @@ async def _rotate_image_obj(image, direction: str, db: AsyncSession, file: bool 
                 rotated.save(file_path)
                 image.width, image.height = rotated.size
         except Exception as e:
-            raise HTTPException(status_code=422, detail=f"Could not rotate image: {e}")
+            logger.error("Could not rotate image: %s", e)
+            raise HTTPException(status_code=422, detail="Could not rotate image")
     else:
         image.width, image.height = _file_size(file_path)   # trust the real file
 
@@ -611,7 +614,8 @@ async def rotate_image_fine(
     try:
         new_w, new_h = _rotate_file_and_boxes(file_path, anns, angle)
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Could not rotate image: {e}")
+        logger.error("Could not rotate image: %s", e)
+        raise HTTPException(status_code=422, detail="Could not rotate image")
 
     image.width, image.height = new_w, new_h
     await db.commit()
@@ -646,7 +650,8 @@ async def auto_straighten_image(
     try:
         skew = _detect_text_skew(file_path)
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Skew detection failed: {e}")
+        logger.error("Skew detection failed: %s", e)
+        raise HTTPException(status_code=422, detail="Skew detection failed")
 
     if skew == 0.0:
         return {
@@ -663,7 +668,8 @@ async def auto_straighten_image(
         # Content is tilted `skew` degrees CW -> correct by rotating CCW
         new_w, new_h = _rotate_file_and_boxes(file_path, anns, -skew)
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Could not rotate image: {e}")
+        logger.error("Could not rotate image: %s", e)
+        raise HTTPException(status_code=422, detail="Could not rotate image")
 
     image.width, image.height = new_w, new_h
     await db.commit()

@@ -16,6 +16,11 @@ ARG REACT_APP_BASE_URL=""
 ENV REACT_APP_API_URL=$REACT_APP_API_URL
 ENV REACT_APP_BASE_URL=$REACT_APP_BASE_URL
 
+# VAPT: no source maps in production (they expose the frontend source code).
+# Debug build: docker build --build-arg GENERATE_SOURCEMAP=true
+ARG GENERATE_SOURCEMAP=false
+ENV GENERATE_SOURCEMAP=$GENERATE_SOURCEMAP
+
 RUN npm run build
 
 # ── Stage 2: PyTorch official image — Python 3.11 + CUDA 12.8 + pip included ──

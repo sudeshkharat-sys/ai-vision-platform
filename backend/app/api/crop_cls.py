@@ -1,3 +1,4 @@
+import logging
 import base64
 import io
 import json
@@ -25,6 +26,8 @@ from ..services.cls_model import CLS_FILES, cls_dir, load_cls_meta, predict_crop
 from ..config import settings
 from ..tasks.celery_app import celery_app
 from ..tasks.crop_cls_training import build_label_preview, train_crop_cls_model
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/crop-cls", tags=["crop-cls"])
 
@@ -193,7 +196,8 @@ async def pause_crop_cls_training(
         redis_lib.from_url(settings.redis_url, socket_connect_timeout=2).setex(
             f"pause_training:{task_id}", 3600, "1")
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Could not reach Redis: {e}")
+        logger.error("Could not reach Redis: %s", e)
+        raise HTTPException(status_code=503, detail="Could not reach the job queue")
     return {"status": "pausing"}
 
 

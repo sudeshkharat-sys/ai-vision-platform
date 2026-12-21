@@ -9,6 +9,7 @@ shows jobs the project pages do not know about.
   POST /queue/jobs/{task_id}/stop     stop one job
   POST /queue/restart-worker          restart the worker (exe only)
 """
+import logging
 
 import base64
 import json
@@ -29,6 +30,8 @@ from ..models.project import Project
 from ..models.training_job import TrainingJob
 from ..models.user import User
 from ..tasks.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/queue", tags=["queue"])
 
@@ -102,7 +105,8 @@ async def list_jobs(current_user: User = Depends(get_current_user), db: AsyncSes
     try:
         running, waiting = await run_in_threadpool(_read_queue)
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Cannot read the job queue: {e}")
+        logger.error("Cannot read the job queue: %s", e)
+        raise HTTPException(status_code=503, detail="Cannot read the job queue")
     return {
         "running": await _visible_jobs(running, current_user, db),
         "waiting": await _visible_jobs(waiting, current_user, db),
