@@ -10,6 +10,10 @@ Admin-only routes (the user must have role 'admin'):
     PUT  /admin/users/{id}/role         make an account admin / normal user
     PUT  /admin/users/{id}/active       enable / disable an account
 
+  Projects nobody can see
+    GET  /admin/orphan-projects         projects in the database that belong to nobody
+    POST /admin/orphan-projects/delete  delete the selected ones for good
+
   Leftover data
     GET  /admin/leftovers               folders on the disk whose project is gone
     POST /admin/leftovers/delete        delete the selected folders
@@ -33,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..database import get_db
+from ..models.image import Image
 from ..models.project import Project
 from ..models.user import User
 from .auth import get_admin_user, hash_password
@@ -154,6 +159,59 @@ async def set_user_active(user_id: str, data: AdminSetActive,
     user.is_active = data.is_active
     await db.commit()
     return {"message": "Account updated", "is_active": user.is_active}
+
+
+# ── Projects that belong to nobody ─────────────────────────────────
+# The project list on screen shows only the projects of the logged-in user.
+# A project with no owner (user_id empty) or whose owner account no longer
+# exists is in the database but cannot be seen by anyone.
+
+async def _orphan_projects(db: AsyncSession) -> list:
+    owner_ids = select(User.id)
+    result = await db.execute(
+        select(Project).where((Project.user_id.is_(None)) | (Project.user_id.not_in(owner_ids)))
+    )
+    return list(result.scalars().all())
+
+
+@router.get("/orphan-projects")
+async def list_orphan_projects(admin: User = Depends(get_admin_user), db: AsyncSession = Depends(get_db)):
+    items = []
+    for project in await _orphan_projects(db):
+        image_count = await db.execute(select(func.count()).select_from(Image).where(Image.project_id == project.id))
+        items.append({
+            "id": project.id,
+            "name": project.name,
+            "image_count": image_count.scalar_one(),
+            "created_at": project.created_at.isoformat() if project.created_at else None,
+        })
+    return {"items": items}
+
+
+class OrphanDelete(BaseModel):
+    ids: List[str]
+
+
+@router.post("/orphan-projects/delete")
+async def delete_orphan_projects(body: OrphanDelete, admin: User = Depends(get_admin_user),
+                                 db: AsyncSession = Depends(get_db)):
+    """Delete the selected projects for good: database rows (images, annotations, jobs)
+    and their folders on the disk. Only projects that really belong to nobody are allowed."""
+    allowed = {p.id: p for p in await _orphan_projects(db)}
+    deleted, failed = [], []
+    for project_id in body.ids:
+        project = allowed.get(project_id)
+        if not project:
+            failed.append({"id": project_id, "reason": "not an ownerless project"})
+            continue
+        await db.delete(project)    # cascades to images and annotations
+        await db.commit()
+        for base in (settings.upload_dir, settings.model_dir):
+            if _PROJECT_ID.match(project_id):
+                shutil.rmtree(Path(base) / project_id, ignore_errors=True)
+        deleted.append(project_id)
+    logger.info("Admin %s deleted %d ownerless project(s)", admin.email, len(deleted))
+    return {"deleted": deleted, "failed": failed}
 
 
 # ── Leftover data on the disk ──────────────────────────────────────

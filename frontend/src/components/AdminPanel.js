@@ -142,6 +142,97 @@ function Accounts({ currentUser }) {
     );
 }
 
+// ── Projects that belong to nobody ───────────────────────────────
+// In the database, but no account can see them on screen (no owner, or the owner is gone).
+function OrphanProjects() {
+    const [items, setItems] = useState([]);
+    const [selected, setSelected] = useState([]);   // project ids
+    const [scanned, setScanned] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState('');
+
+    const scan = async () => {
+        setBusy(true);
+        setMessage('');
+        try {
+            const res = await axios.get(`${API_URL}/admin/orphan-projects`);
+            setItems(res.data.items);
+            setSelected([]);
+            setScanned(true);
+        } catch (err) {
+            setMessage(errorText(err));
+        }
+        setBusy(false);
+    };
+
+    const toggle = (id) => {
+        setSelected(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id]);
+    };
+
+    const deleteSelected = async () => {
+        const ok = window.confirm(
+            `Delete ${selected.length} project(s) for good, with all their images, annotations and trained models? This cannot be undone.`
+        );
+        if (!ok) return;
+        setBusy(true);
+        try {
+            const res = await axios.post(`${API_URL}/admin/orphan-projects/delete`, { ids: selected });
+            const failed = res.data.failed || [];
+            setMessage(`Deleted ${res.data.deleted.length} project(s).` + (failed.length ? ` ${failed.length} skipped (${failed[0].reason}).` : ''));
+        } catch (err) {
+            setMessage(errorText(err));
+        }
+        setBusy(false);
+        scan();
+    };
+
+    return (
+        <div style={box}>
+            <h3 style={{ marginBottom: 6 }}>Projects nobody can see</h3>
+            <p style={{ fontSize: 13, opacity: 0.8, marginBottom: 12 }}>
+                Projects that are still in the server database but belong to no account, so they do not
+                show on anyone's screen. Select the ones to delete permanently.
+            </p>
+            <button className="btn-primary" onClick={scan} disabled={busy}>
+                {busy ? 'Working...' : 'Scan the server'}
+            </button>
+            {message && <div style={{ marginTop: 12, fontSize: 13, fontWeight: 600 }}>{message}</div>}
+
+            {scanned && items.length === 0 && (
+                <div style={{ marginTop: 12, fontSize: 13 }}>No hidden projects found.</div>
+            )}
+
+            {items.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                    <button className="btn-secondary" onClick={() => setSelected(selected.length === items.length ? [] : items.map(i => i.id))} disabled={busy}>
+                        {selected.length === items.length ? 'Clear selection' : 'Select all'}
+                    </button>{' '}
+                    <button className="btn-secondary" onClick={deleteSelected} disabled={busy || selected.length === 0}
+                        style={{ color: '#dc143c', borderColor: '#dc143c' }}>
+                        Delete selected{selected.length ? ` (${selected.length})` : ''}
+                    </button>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 10 }}>
+                        <tbody>
+                            {items.map(item => (
+                                <tr key={item.id}>
+                                    <td style={cell}>
+                                        <input type="checkbox" checked={selected.includes(item.id)}
+                                            onChange={() => toggle(item.id)} disabled={busy} />
+                                    </td>
+                                    <td style={cell}>{item.name}</td>
+                                    <td style={cell}>{item.image_count} image(s)</td>
+                                    <td style={cell}>{item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</td>
+                                    <td style={{ ...cell, wordBreak: 'break-all', opacity: 0.6 }}>{item.id}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+}
+
 // ── Leftover data on the disk ────────────────────────────────────
 function Leftovers() {
     const [items, setItems] = useState([]);
@@ -255,6 +346,7 @@ export default function AdminPanel({ currentUser }) {
         <div style={{ maxWidth: 1100, margin: '0 auto', padding: '24px 20px' }}>
             <h2 style={{ marginBottom: 16 }}>Admin</h2>
             <Accounts currentUser={currentUser} />
+            <OrphanProjects />
             <Leftovers />
         </div>
     );
