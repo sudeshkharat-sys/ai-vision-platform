@@ -19,7 +19,6 @@ Sources: detector (project Main/Seed), segmentation, classifier (crop+classify
 pipeline) or uploaded (test_model.pt). Runs happen in this process (the
 backend runs on the user's PC); one job per kind per project.
 """
-import logging
 
 import base64
 import json
@@ -56,8 +55,6 @@ from ..services.image_files import resolve_image_file
 from ..services.seg_model import resolve_seg_model_path, seg_model_uses_preprocess
 from ..services.test_variants import failed_copy_key, make_variants, make_zoom, remap_bbox, remap_points
 from ..services.test_eval import score_classification, score_detections, summarize
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/testing", tags=["testing"])
 
@@ -245,8 +242,7 @@ async def upload_model(project_id: str, file: UploadFile = File(...),
         names = list(m.names.values())
     except Exception as e:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
-        logger.error("Not a valid YOLO model: %s", e)
-        raise HTTPException(status_code=400, detail="Not a valid YOLO model")
+        raise HTTPException(status_code=400, detail=f"Not a valid YOLO model: {e}")
     if task not in ("detect", "segment"):
         tmp.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Only detection / segmentation models can be uploaded here (this one is '{task}')")

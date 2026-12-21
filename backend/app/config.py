@@ -5,21 +5,6 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    # ── Security (VAPT) ───────────────────────────────────────────────────────
-    # Key that signs login tokens. Set SECRET_KEY in .env (use a long random value).
-    secret_key: str = ""
-    # true = the login token lives in an httpOnly cookie (JavaScript cannot read it),
-    # so the browser stores no token. false = old way: token is returned in the reply.
-    auth_cookie_mode: bool = True
-    # Websites allowed to call the API from a browser, separated by commas.
-    # Normal use is the same site through nginx, so this only matters for local dev.
-    cors_origins: str = "http://localhost:3000,http://localhost:3001,https://mai-vision-platform.m-devsecops.com"
-
-    @property
-    def cors_origins_list(self) -> list:
-        text = self.cors_origins.strip() or "http://localhost:3000"
-        return [o.strip() for o in text.split(",") if o.strip()]
-
     # ── Redis / Celery ────────────────────────────────────────────────────────
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/1"

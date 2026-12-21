@@ -12,31 +12,29 @@ import logoImg from './logo.png';
 
 import { API_URL } from './config';
 
-// ── Login is kept in an httpOnly cookie (VAPT) ───────────────────
-// The browser sends the cookie by itself. JavaScript cannot read it, so no
-// token is stored in localStorage / sessionStorage any more.
-axios.defaults.withCredentials = true;
-// The server needs this header on POST/PUT/DELETE (protection against CSRF)
-axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
-
-// Remove the token that older versions saved in the browser
-localStorage.removeItem('auth_token');
-localStorage.removeItem('auth_user');
-
-// true while a user is logged in (so a late 401 from a request that started
-// before login cannot throw the new session out)
-let isLoggedIn = false;
+// ── Attach saved token to every axios request automatically ──────
+const savedToken = localStorage.getItem('auth_token');
+if (savedToken) {
+    axios.defaults.headers.common['Authorization'] = `Bearer ${savedToken}`;
+}
 
 // ── Auto-logout on 401 from any request ──────────────────────────
+// Compare the token used in the failing request against the current
+// token so stale in-flight requests from a previous session never
+// accidentally kick the freshly-logged-in user back to the landing page.
 axios.interceptors.response.use(
     res => res,
     err => {
-        const url = err.config?.url || '';
-        const isAuthCall = url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/me');
-        if (err.response?.status === 401 && isLoggedIn && !isAuthCall) {
-            isLoggedIn = false;
-            delete axios.defaults.headers.common['Authorization'];
-            window.dispatchEvent(new Event('auth:logout'));
+        if (err.response?.status === 401) {
+            const requestToken = err.config?.headers?.['Authorization'];
+            const currentToken = localStorage.getItem('auth_token');
+            const currentHeader = currentToken ? `Bearer ${currentToken}` : null;
+            if (!currentHeader || requestToken === currentHeader) {
+                localStorage.removeItem('auth_token');
+                localStorage.removeItem('auth_user');
+                delete axios.defaults.headers.common['Authorization'];
+                window.dispatchEvent(new Event('auth:logout'));
+            }
         }
         return Promise.reject(err);
     }
@@ -52,6 +50,9 @@ function App() {
     const [showAdmin, setShowAdmin]       = useState(false);   // the Admin page (admins only)
 
     useEffect(() => {
+        const token = localStorage.getItem('auth_token');
+        if (!token) { setAuthChecking(false); return; }
+
         // Ask the server who we are. If the backend is down or restarting there is no
         // answer at all - that must NOT log the user out, so we wait and try again.
         // Only a real 401 answer from the server means the token is bad.
@@ -59,7 +60,6 @@ function App() {
         const checkLogin = () => {
             axios.get(`${API_URL}/auth/me`)
                 .then(async res => {
-                    isLoggedIn = true;
                     setCurrentUser(res.data);
                     setView('dashboard');
                     const savedId = sessionStorage.getItem('current_project_id');
@@ -75,7 +75,9 @@ function App() {
                 })
                 .catch(err => {
                     if (err.response?.status === 401) {
-                        // not logged in (no cookie, or it expired) -> show the landing page
+                        // server says the token is invalid -> really log out
+                        localStorage.removeItem('auth_token');
+                        localStorage.removeItem('auth_user');
                         delete axios.defaults.headers.common['Authorization'];
                         setAuthChecking(false);
                     } else if (tries < 20) {
@@ -103,16 +105,15 @@ function App() {
     }, []);
 
     const handleLoginSuccess = (user) => {
-        isLoggedIn = true;
         setCurrentUser(user);
         setCurrentProject(null);
         setView('dashboard');
     };
 
     const handleLogout = () => {
-        isLoggedIn = false;
+        localStorage.removeItem('auth_token');
+        localStorage.removeItem('auth_user');
         setShowAdmin(false);
-        axios.post(`${API_URL}/auth/logout`).catch(() => {});   // server clears the cookie
         sessionStorage.removeItem('current_project_id');
         delete axios.defaults.headers.common['Authorization'];
         setCurrentUser(null);

@@ -122,12 +122,9 @@ const LoginPage = ({ defaultTab = 'login', onSuccess, onBack }) => {
                 : { email, password, name };
             const res = await axios.post(`${API_URL}${endpoint}`, payload);
             const { token, user } = res.data;
-            // Cookie mode: the server sets an httpOnly cookie and the token here is empty.
-            // Only if the server runs with AUTH_COOKIE_MODE=false do we get a token: keep it
-            // in memory only (never in browser storage).
-            if (token) {
-                axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-            }
+            localStorage.setItem('auth_token', token);
+            localStorage.setItem('auth_user', JSON.stringify(user));
+            axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
             onSuccess(user);
         } catch (err) {
             setError(err.response?.data?.detail || 'Something went wrong. Try again.');
