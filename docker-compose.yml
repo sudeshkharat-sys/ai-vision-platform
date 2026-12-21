@@ -69,6 +69,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      AUTH_COOKIE_MODE: ${AUTH_COOKIE_MODE:-true}
       # PostgreSQL
       POSTGRES_HOST: postgres
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
