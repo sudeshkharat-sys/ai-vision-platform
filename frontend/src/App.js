@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Eye, ArrowLeft, LogOut, RefreshCw } from 'lucide-react';
+import { Eye, ArrowLeft, LogOut, RefreshCw, Shield } from 'lucide-react';
 import './App.css';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import ProjectList from './components/ProjectList';
 import AnnotationWorkspace from './components/AnnotationWorkspace';
 import JobsPanel from './components/JobsPanel';
+import AdminPanel from './components/AdminPanel';
 import logoImg from './logo.png';
 
 import { API_URL } from './config';
@@ -48,6 +49,7 @@ function App() {
     const [currentProject, setCurrentProject] = useState(null);
     const [authChecking, setAuthChecking] = useState(true);
     const [showJobs, setShowJobs]         = useState(false);   // the background Jobs window
+    const [showAdmin, setShowAdmin]       = useState(false);   // the Admin page (admins only)
 
     useEffect(() => {
         // Ask the server who we are. If the backend is down or restarting there is no
@@ -109,6 +111,7 @@ function App() {
 
     const handleLogout = () => {
         isLoggedIn = false;
+        setShowAdmin(false);
         axios.post(`${API_URL}/auth/logout`).catch(() => {});   // server clears the cookie
         sessionStorage.removeItem('current_project_id');
         delete axios.defaults.headers.common['Authorization'];
@@ -188,6 +191,13 @@ function App() {
                             {currentUser?.name?.[0]?.toUpperCase() || '?'}
                         </span>
                         <span className="app-user-name">{currentUser?.name}</span>
+                        {currentUser?.role === 'admin' && (
+                            <button className="app-logout-btn" onClick={() => { setShowAdmin(!showAdmin); setCurrentProject(null); }}
+                                title="Manage accounts and clean up the server">
+                                <Shield size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                                {showAdmin ? 'Back to projects' : 'Admin'}
+                            </button>
+                        )}
                         <button className="app-logout-btn" onClick={() => setShowJobs(true)}
                             title="See what the worker is running, and stop a job">
                             <RefreshCw size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
@@ -204,7 +214,9 @@ function App() {
             {showJobs && <JobsPanel onClose={() => setShowJobs(false)} />}
 
             <main className="app-main">
-                {currentProject ? (
+                {showAdmin && currentUser?.role === 'admin' ? (
+                    <AdminPanel currentUser={currentUser} />
+                ) : currentProject ? (
                     <AnnotationWorkspace
                         project={currentProject}
                         onProjectUpdated={handleProjectUpdated}

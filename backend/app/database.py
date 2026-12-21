@@ -103,6 +103,10 @@ async def init_db() -> None:
         await conn.execute(text(
             "ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"
         ))
+        # Migration: user role ('user' or 'admin')
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'user'"
+        ))
         # Migration: project_type distinguishes detection vs OCR projects
         await conn.execute(text(
             "ALTER TABLE projects ADD COLUMN IF NOT EXISTS "
