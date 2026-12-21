@@ -5,6 +5,8 @@ POST /auth/login     →  email+password, return token
 GET  /auth/me        →  validate token, return user
 """
 
+import logging
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -15,6 +17,7 @@ from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from ..config import settings
 from ..database import get_db
 from ..models.user import User
 from ..schemas.base import (
@@ -24,7 +27,13 @@ from ..schemas.base import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 # ── Config ─────────────────────────────────────────────────────────
-SECRET_KEY = "ai-vision-platform-secret-2026-change-in-production"
+# VAPT: the key comes from the SECRET_KEY setting, not from the code.
+SECRET_KEY = settings.secret_key
+if not SECRET_KEY:
+    # Not set: use a random key so the app still starts. Everyone must log in again
+    # after each restart, so set SECRET_KEY in .env.
+    SECRET_KEY = secrets.token_urlsafe(48)
+    logging.getLogger(__name__).warning("SECRET_KEY is not set - using a temporary random key")
 ALGORITHM  = "HS256"
 TOKEN_EXPIRE_DAYS = 30  # long-lived for convenience
 
