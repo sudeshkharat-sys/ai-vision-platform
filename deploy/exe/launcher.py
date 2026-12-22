@@ -355,6 +355,10 @@ def _tail_logs(log_dirs) -> None:
         while True:
             try:
                 for f in [f for d in log_dirs for f in d.glob("*.log")]:
+                    # console_*.log is a copy of this window. Printing it here would
+                    # write it into itself again and again and fill the disk.
+                    if f.name.startswith("console_"):
+                        continue
                     size = f.stat().st_size
                     start = pos.get(f, max(0, size - 2000))   # first time: only the recent end
                     if size < start:
