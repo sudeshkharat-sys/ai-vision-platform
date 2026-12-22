@@ -71,6 +71,13 @@ async def get_current_user(
     return user
 
 
+async def get_admin_user(current_user: User = Depends(get_current_user)) -> User:
+    """Only users with the 'admin' role may pass."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    return current_user
+
+
 # ── Routes ─────────────────────────────────────────────────────────
 @router.post("/register", response_model=TokenResponse, status_code=201)
 async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
@@ -98,6 +105,7 @@ async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
             email=user.email,
             name=user.name,
             created_at=user.created_at,
+            role=user.role or "user",
         ),
     )
 
@@ -122,6 +130,7 @@ async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
             email=user.email,
             name=user.name,
             created_at=user.created_at,
+            role=user.role or "user",
         ),
     )
 
@@ -134,4 +143,5 @@ async def me(current_user: User = Depends(get_current_user)):
         email=current_user.email,
         name=current_user.name,
         created_at=current_user.created_at,
+        role=current_user.role or "user",
     )

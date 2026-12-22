@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Eye, ArrowLeft, LogOut } from 'lucide-react';
+import { Eye, ArrowLeft, LogOut, RefreshCw, Shield } from 'lucide-react';
 import './App.css';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import ProjectList from './components/ProjectList';
 import AnnotationWorkspace from './components/AnnotationWorkspace';
+import JobsPanel from './components/JobsPanel';
+import AdminPanel from './components/AdminPanel';
 import logoImg from './logo.png';
 
 import { API_URL } from './config';
@@ -44,31 +46,51 @@ function App() {
     const [currentUser, setCurrentUser]   = useState(null);
     const [currentProject, setCurrentProject] = useState(null);
     const [authChecking, setAuthChecking] = useState(true);
+    const [showJobs, setShowJobs]         = useState(false);   // the background Jobs window
+    const [showAdmin, setShowAdmin]       = useState(false);   // the Admin page (admins only)
 
     useEffect(() => {
         const token = localStorage.getItem('auth_token');
         if (!token) { setAuthChecking(false); return; }
 
-        axios.get(`${API_URL}/auth/me`)
-            .then(async res => {
-                setCurrentUser(res.data);
-                setView('dashboard');
-                const savedId = sessionStorage.getItem('current_project_id');
-                if (savedId) {
-                    try {
-                        const projRes = await axios.get(`${API_URL}/projects/${savedId}`);
-                        setCurrentProject(projRes.data);
-                    } catch {
-                        sessionStorage.removeItem('current_project_id');
+        // Ask the server who we are. If the backend is down or restarting there is no
+        // answer at all - that must NOT log the user out, so we wait and try again.
+        // Only a real 401 answer from the server means the token is bad.
+        let tries = 0;
+        const checkLogin = () => {
+            axios.get(`${API_URL}/auth/me`)
+                .then(async res => {
+                    setCurrentUser(res.data);
+                    setView('dashboard');
+                    const savedId = sessionStorage.getItem('current_project_id');
+                    if (savedId) {
+                        try {
+                            const projRes = await axios.get(`${API_URL}/projects/${savedId}`);
+                            setCurrentProject(projRes.data);
+                        } catch {
+                            sessionStorage.removeItem('current_project_id');
+                        }
                     }
-                }
-            })
-            .catch(() => {
-                localStorage.removeItem('auth_token');
-                localStorage.removeItem('auth_user');
-                delete axios.defaults.headers.common['Authorization'];
-            })
-            .finally(() => setAuthChecking(false));
+                    setAuthChecking(false);
+                })
+                .catch(err => {
+                    if (err.response?.status === 401) {
+                        // server says the token is invalid -> really log out
+                        localStorage.removeItem('auth_token');
+                        localStorage.removeItem('auth_user');
+                        delete axios.defaults.headers.common['Authorization'];
+                        setAuthChecking(false);
+                    } else if (tries < 20) {
+                        // backend not reachable (restarting?) -> keep the token, retry in 3s
+                        tries += 1;
+                        setTimeout(checkLogin, 3000);
+                    } else {
+                        // gave up waiting (about 1 minute); token is kept for the next refresh
+                        setAuthChecking(false);
+                    }
+                });
+        };
+        checkLogin();
     }, []);
 
     useEffect(() => {
@@ -91,6 +113,7 @@ function App() {
     const handleLogout = () => {
         localStorage.removeItem('auth_token');
         localStorage.removeItem('auth_user');
+        setShowAdmin(false);
         sessionStorage.removeItem('current_project_id');
         delete axios.defaults.headers.common['Authorization'];
         setCurrentUser(null);
@@ -169,6 +192,18 @@ function App() {
                             {currentUser?.name?.[0]?.toUpperCase() || '?'}
                         </span>
                         <span className="app-user-name">{currentUser?.name}</span>
+                        {currentUser?.role === 'admin' && (
+                            <button className="app-logout-btn" onClick={() => { setShowAdmin(!showAdmin); setCurrentProject(null); }}
+                                title="Manage accounts and clean up the server">
+                                <Shield size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                                {showAdmin ? 'Back to projects' : 'Admin'}
+                            </button>
+                        )}
+                        <button className="app-logout-btn" onClick={() => setShowJobs(true)}
+                            title="See what the worker is running, and stop a job">
+                            <RefreshCw size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                            Jobs
+                        </button>
                         <button className="app-logout-btn" onClick={handleLogout} title="Sign out">
                             <LogOut size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
                             Sign Out
@@ -177,8 +212,12 @@ function App() {
                 </div>
             </header>
 
+            {showJobs && <JobsPanel onClose={() => setShowJobs(false)} />}
+
             <main className="app-main">
-                {currentProject ? (
+                {showAdmin && currentUser?.role === 'admin' ? (
+                    <AdminPanel currentUser={currentUser} />
+                ) : currentProject ? (
                     <AnnotationWorkspace
                         project={currentProject}
                         onProjectUpdated={handleProjectUpdated}

@@ -94,6 +94,7 @@ async def init_db() -> None:
     from .models.training_job import TrainingJob  # noqa: F401
     from .models.user import User                 # noqa: F401
     from .models.video import Video               # noqa: F401
+    from .models.sequence import RegionSequence, SequenceRun  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -101,4 +102,59 @@ async def init_db() -> None:
         from sqlalchemy import text
         await conn.execute(text(
             "ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"
+        ))
+        # Migration: user role ('user' or 'admin')
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'user'"
+        ))
+        # Migration: project_type distinguishes detection vs OCR projects
+        await conn.execute(text(
+            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS "
+            "project_type VARCHAR(20) DEFAULT 'detection'"
+        ))
+        # Migration: polygon/polyline annotations alongside plain bboxes
+        await conn.execute(text(
+            "ALTER TABLE annotations ADD COLUMN IF NOT EXISTS "
+            "annotation_type VARCHAR(20) DEFAULT 'bbox'"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE annotations ADD COLUMN IF NOT EXISTS points JSONB"
+        ))
+        # Migration: saved Data Segments rules per project
+        await conn.execute(text(
+            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS segments JSONB"
+        ))
+        # Migration: per-box state label for the crop+classify pipeline
+        await conn.execute(text(
+            "ALTER TABLE annotations ADD COLUMN IF NOT EXISTS state VARCHAR(100)"
+        ))
+        # Migration: live progress snapshot while a sequence run is in progress
+        await conn.execute(text(
+            "ALTER TABLE sequence_runs ADD COLUMN IF NOT EXISTS latest_frame_url VARCHAR(512)"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE sequence_runs ADD COLUMN IF NOT EXISTS latest_frame_number INTEGER"
+        ))
+        # Migration: remember the reference frame's orientation so a run can
+        # detect a landscape/portrait mismatch against the actual video
+        await conn.execute(text(
+            "ALTER TABLE region_sequences ADD COLUMN IF NOT EXISTS ref_image_width INTEGER"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE region_sequences ADD COLUMN IF NOT EXISTS ref_image_height INTEGER"
+        ))
+        # Migration: 'ocr' project_type merged into 'combined' (same pipeline,
+        # 'combined' is a superset that also exposes the detection stage)
+        await conn.execute(text(
+            "UPDATE projects SET project_type = 'combined' WHERE project_type = 'ocr'"
+        ))
+        # Migration: every project is now combined (detect + OCR + segment) --
+        # 'detection'-only projects lose nothing (the extra tools are opt-in
+        # in the UI) but gain the Segment tool / instance-segmentation
+        # pipeline without a manual per-project conversion.
+        await conn.execute(text(
+            "UPDATE projects SET project_type = 'combined' WHERE project_type != 'combined'"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE projects ALTER COLUMN project_type SET DEFAULT 'combined'"
         ))

@@ -6,6 +6,7 @@ from ..connectors.statedb_connector import StateDBConnector
 import uuid
 import json
 import os
+import cv2
 import numpy as np
 
 
@@ -39,6 +40,15 @@ def _resolve_image_path(filepath: str) -> Path | None:
             continue
 
     return None
+
+
+def _bbox_to_points(bbox):
+    """Four corners (TL, TR, BR, BL) of a normalized [xc, yc, w, h] bbox —
+    used as the starting polygon for a fast, adjustable polyline detection
+    instead of a plain axis-aligned box."""
+    xc, yc, w, h = bbox
+    x1, y1, x2, y2 = xc - w / 2, yc - h / 2, xc + w / 2, yc + h / 2
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
 
 
 def _nms_filter(ann_rows, iou_threshold=0.5):
@@ -89,7 +99,8 @@ def _nms_filter(ann_rows, iou_threshold=0.5):
 
 @celery_app.task(name="app.tasks.auto_annotate.auto_annotate_remaining", bind=True)
 def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
-                            conf: float = 0.25, use_tta: bool = False):
+                            conf: float = 0.25, use_tta: bool = False,
+                            shape: str = "bbox"):
     """
     Synchronous Celery task — uses StateDBConnector (psycopg2) instead of the
     async SQLAlchemy engine so there is no asyncio event-loop conflict.
@@ -102,16 +113,41 @@ def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
     use_tta : bool
         Enable Test-Time Augmentation — averages predictions over flipped /
         scaled copies of each image for more robust detections.
+    shape : str
+        "bbox" (default) inserts plain axis-aligned boxes. "polygon" inserts
+        each detection as a 4-corner polygon (the box's own corners) so it
+        shows up as an editable polyline ready to drag onto the object's
+        true rotated outline — much faster than drawing one from scratch.
+        "segment" uses the project's trained segmentation model
+        (seg_main_best.pt, falling back to seg_seed_best.pt / legacy
+        seg_best.pt) and stores its ACTUAL predicted mask outline
+        (r.masks.xyn) as the polygon — for projects annotated with the
+        Segment tool, so auto-annotate proposes the same shape they were
+        trained on instead of a box.
     """
     db = StateDBConnector()
 
-    # ── 1. Check seed model (no DB needed) ──────────────────────────
-    model_path = settings.model_dir.resolve() / project_id / "seed_best.pt"
-    if not model_path.exists():
-        return {"error": "Seed model not found. Train the seed model first."}
+    # ── 1. Load the right model for the requested shape ──────────────
+    is_segment = shape == "segment"
+    if is_segment:
+        from ..services.seg_model import resolve_seg_model_path, seg_model_uses_preprocess
+        model_path = resolve_seg_model_path(project_id)
+        if model_path is None:
+            return {"error": "No trained segmentation model found. Train the segmentation "
+                              "model (seed or main) first, or use shape=bbox/polygon instead."}
+        model_uses_preprocess = seg_model_uses_preprocess(model_path)
+    else:
+        model_path = settings.model_dir.resolve() / project_id / "seed_best.pt"
+        if not model_path.exists():
+            return {"error": "Seed model not found. Train the seed model first."}
+        from ..services.det_model import det_model_uses_preprocess
+        model_uses_preprocess = det_model_uses_preprocess(model_path)
 
     model = YOLO(str(model_path))
     class_map = model.names  # {cls_idx: 'class_name', ...}
+
+    if model_uses_preprocess:
+        from .training import clahe_gamma_sharpen
 
     # ── 2. Fetch images to annotate ─────────────────────────────────
     with db.get_session() as conn:
@@ -202,10 +238,20 @@ def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
                 },
             )
 
-            # Run YOLO prediction (with optional TTA for robustness)
+            # Run YOLO prediction (with optional TTA for robustness).
+            # Feed the SAME CLAHE+gamma+sharpen enhanced pixels the model was
+            # trained on when its meta says preprocess=True -- predicting on
+            # raw pixels for a model trained on enhanced ones silently
+            # starves detection even though the model looks fine in training.
             try:
+                predict_input = str(real_path)
+                if model_uses_preprocess:
+                    # own name: `img` is the database row (img["id"] is used below)
+                    frame = cv2.imread(str(real_path))
+                    if frame is not None:
+                        predict_input = clahe_gamma_sharpen(frame)
                 results = model.predict(
-                    str(real_path), conf=conf, verbose=False,
+                    predict_input, conf=conf, verbose=False,
                     augment=use_tta,
                 )
             except Exception:
@@ -215,6 +261,31 @@ def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
             # Build annotation rows — now storing confidence for filtering
             ann_rows = []
             for r in results:
+                if is_segment:
+                    if r.masks is None or r.boxes is None:
+                        continue
+                    # r.masks.xyn is already normalized (0-1) per-point — the
+                    # model's REAL predicted mask outline, not a box corner.
+                    for poly, box in zip(r.masks.xyn, r.boxes):
+                        cls_idx = int(box.cls[0].cpu().numpy())
+                        class_name = class_map.get(cls_idx)
+                        if not class_name or poly is None or len(poly) < 3:
+                            continue
+                        box_conf = float(box.conf[0].cpu().numpy())
+                        xywhn = box.xywhn[0].cpu().numpy().tolist()
+                        points = [[float(px), float(py)] for px, py in poly]
+                        ann_rows.append({
+                            "ann_id":          str(uuid.uuid4()),
+                            "image_id":        img["id"],
+                            "class_name":      class_name,
+                            "bbox":            xywhn,
+                            "conf":            box_conf,
+                            "annotation_type": "segment",
+                            "bbox_json":       json.dumps(xywhn),
+                            "points_json":     json.dumps(points),
+                        })
+                    continue
+
                 for box in r.boxes:
                     cls_idx = int(box.cls[0].cpu().numpy())
                     class_name = class_map.get(cls_idx)
@@ -222,14 +293,17 @@ def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
                         continue
                     box_conf = float(box.conf[0].cpu().numpy())
                     xywhn = box.xywhn[0].cpu().numpy().tolist()
+                    points = _bbox_to_points(xywhn) if shape == "polygon" else None
                     ann_rows.append({
-                        "ann_id":     str(uuid.uuid4()),
-                        "image_id":   img["id"],
-                        "class_name": class_name,
-                        "bbox":       xywhn,
-                        "conf":       box_conf,
-                        # Pass as JSON string; PostgreSQL casts to JSONB
-                        "bbox_json":  json.dumps(xywhn),
+                        "ann_id":          str(uuid.uuid4()),
+                        "image_id":        img["id"],
+                        "class_name":      class_name,
+                        "bbox":            xywhn,
+                        "conf":            box_conf,
+                        "annotation_type": "polygon" if shape == "polygon" else "bbox",
+                        # Pass as JSON strings; PostgreSQL casts to JSONB
+                        "bbox_json":       json.dumps(xywhn),
+                        "points_json":     json.dumps(points) if points is not None else None,
                     })
 
             # Per-class NMS to remove overlapping duplicate detections
@@ -244,8 +318,9 @@ def auto_annotate_remaining(self, project_id: str, image_ids: list = None,
             if ann_rows:
                 db.execute_many(
                     conn,
-                    "INSERT INTO annotations (id, image_id, class_name, bbox, source) "
-                    "VALUES (:ann_id, :image_id, :class_name, CAST(:bbox_json AS JSONB), 'auto')",
+                    "INSERT INTO annotations (id, image_id, class_name, bbox, annotation_type, points, source) "
+                    "VALUES (:ann_id, :image_id, :class_name, CAST(:bbox_json AS JSONB), "
+                    ":annotation_type, CAST(:points_json AS JSONB), 'auto')",
                     ann_rows,
                 )
                 db.execute_update(

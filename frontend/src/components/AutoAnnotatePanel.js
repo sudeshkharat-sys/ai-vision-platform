@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import './AutoAnnotatePanel.css';
-import { Sparkles, X, RefreshCw, Square, AlertTriangle, Check, ChevronLeft, Clock, Clipboard } from 'lucide-react';
+import { Sparkles, X, RefreshCw, Square, AlertTriangle, Check, ChevronLeft, Clock, Clipboard, PenTool, Scissors } from 'lucide-react';
 import logoImg from '../logo.png';
 
 import { API_URL, BASE_URL } from '../config';
@@ -15,6 +15,7 @@ const STATUS_LABEL = {
     STARTED:   { label: 'Running',   cls: 'aap-badge--running' },
     SUCCESS:   { label: 'Done',      cls: 'aap-badge--done'    },
     FAILURE:   { label: 'Failed',    cls: 'aap-badge--fail'    },
+    REVOKED:   { label: 'Stopped',   cls: 'aap-badge--fail'    },
     NO_WORKER: { label: 'No Worker', cls: 'aap-badge--fail'    },
 };
 
@@ -93,15 +94,37 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
     const [loadingImages, setLoadingImages] = useState(true);
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [conf, setConf]               = useState(0.10);
+    const [shape, setShape]             = useState('bbox'); // 'bbox' | 'polygon'
     const [jobs, setJobs]               = useState([]);
     const [activeJobId, setActiveJobId] = useState(null);
     const [launching, setLaunching]     = useState(false);
 
-    const pollRef  = useRef({});
-    const jobsRef  = useRef(jobs);
-    const logsEnd  = useRef(null);
+    const pollRef       = useRef({});
+    const jobsRef       = useRef(jobs);
+    const logsEnd       = useRef(null);
+    const autoRemoveRef = useRef({});
 
     useEffect(() => { jobsRef.current = jobs; }, [jobs]);
+
+    // Auto-remove failed/stopped/no-worker jobs after 4 s
+    useEffect(() => {
+        const TERMINAL = ['FAILURE', 'REVOKED', 'NO_WORKER'];
+        jobs.forEach(j => {
+            if (TERMINAL.includes(j.status) && !autoRemoveRef.current[j.id]) {
+                autoRemoveRef.current[j.id] = setTimeout(() => {
+                    delete autoRemoveRef.current[j.id];
+                    setJobs(prev => prev.filter(jj => jj.id !== j.id));
+                    if (j.taskId) axios.delete(`${API_URL}/pipeline/jobs/${j.taskId}`).catch(() => {});
+                }, 4000);
+            }
+        });
+        Object.keys(autoRemoveRef.current).forEach(id => {
+            if (!jobs.find(j => String(j.id) === id)) {
+                clearTimeout(autoRemoveRef.current[id]);
+                delete autoRemoveRef.current[id];
+            }
+        });
+    }, [jobs]);
 
     // ── Load pending images + model status ───────────────────
     const loadSetup = useCallback(() => {
@@ -125,7 +148,7 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
         axios.get(`${API_URL}/pipeline/jobs/${project.id}?job_type=auto_annotate`)
             .then(async res => {
                 if (!res.data.length) return;
-                const DB_STATUS = { pending: 'PENDING', started: 'STARTED', success: 'SUCCESS', failure: 'FAILURE' };
+                const DB_STATUS = { pending: 'PENDING', started: 'STARTED', success: 'SUCCESS', failure: 'FAILURE', revoked: 'REVOKED' };
                 const loaded = res.data.map(j => ({
                     id:         j.id,
                     taskId:     j.id,
@@ -258,6 +281,11 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
                     delete pollRef.current[taskId];
                 }
 
+                // Auto-revoke stuck task from Celery when no worker is detected
+                if (isNoWorker) {
+                    axios.post(`${API_URL}/pipeline/cancel/${taskId}`).catch(() => {});
+                }
+
                 if (status === 'STARTED' && !startedPersisted) {
                     startedPersisted = true;
                     axios.patch(`${API_URL}/pipeline/jobs/${taskId}`, { status: 'started' }).catch(() => {});
@@ -341,27 +369,38 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
         }, POLL_INTERVAL);
     }, [loadSetup, onAnnotationsUpdated]);
 
-    // ── Stop running job ─────────────────────────────────────────
-    const handleStop = async () => {
-        const job = jobs.find(j => j.status === 'PENDING' || j.status === 'STARTED');
-        if (!job?.taskId) return;
+    // ── Remove a job from UI + DB ────────────────────────────────
+    const removeJob = useCallback((job) => {
+        setJobs(prev => prev.filter(j => j.id !== job.id));
+        if (job.taskId) axios.delete(`${API_URL}/pipeline/jobs/${job.taskId}`).catch(() => {});
+    }, []);
+
+    const clearFailedJobs = useCallback(() => {
+        const failed = jobs.filter(j => ['FAILURE', 'REVOKED', 'NO_WORKER'].includes(j.status));
+        failed.forEach(j => { if (j.taskId) axios.delete(`${API_URL}/pipeline/jobs/${j.taskId}`).catch(() => {}); });
+        setJobs(prev => prev.filter(j => !['FAILURE', 'REVOKED', 'NO_WORKER'].includes(j.status)));
+    }, [jobs]);
+
+    // ── Force stop all running/queued jobs ────────────────────────
+    const handleForceStopAll = async () => {
         try {
-            await axios.post(`${API_URL}/pipeline/cancel/${job.taskId}`);
+            await axios.post(`${API_URL}/pipeline/force-stop-all/${project.id}`);
         } catch { /* ignore */ }
-        if (pollRef.current[job.taskId]) {
-            clearInterval(pollRef.current[job.taskId]);
-            delete pollRef.current[job.taskId];
-        }
+        Object.values(pollRef.current).forEach(clearInterval);
+        pollRef.current = {};
         setJobs(prev => prev.map(j =>
-            j.taskId === job.taskId
-                ? { ...j, status: 'FAILURE', logs: [...j.logs, '🛑  Stopped by user.'] }
+            (j.status === 'PENDING' || j.status === 'STARTED' || j.status === 'QUEUED')
+                ? { ...j, status: 'FAILURE', logs: [...j.logs, '🛑  Force stopped by user.'] }
                 : j
         ));
     };
 
     // ── Launch job ────────────────────────────────────────────
     const handleStart = async () => {
-        if (!modelStatus?.has_seed_model) return;
+        const hasModel = shape === 'segment'
+            ? (modelStatus?.has_seg_seed_model || modelStatus?.has_seg_main_model)
+            : modelStatus?.has_seed_model;
+        if (!hasModel) return;
         if (selectedIds.size === 0) return;
         setLaunching(true);
         setView('jobs');
@@ -370,7 +409,7 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
         try {
             const res = await axios.post(
                 `${API_URL}/pipeline/auto-annotate/${project.id}`,
-                { image_ids: ids, conf }
+                { image_ids: ids, conf, shape }
             );
             const taskId = res.data.task_id;
             const job = makeJob(taskId, ids.length);
@@ -399,7 +438,13 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
     // ── Derived ───────────────────────────────────────────────
     const activeJob  = jobs.find(j => j.id === activeJobId) || jobs[jobs.length - 1] || null;
     const anyRunning = jobs.some(j => j.status === 'PENDING' || j.status === 'STARTED');
-    const canStart   = modelStatus?.has_seed_model && selectedIds.size > 0 && !launching;
+    // 'segment' needs a trained segmentation model (seed or main); 'bbox'/'polygon'
+    // both run on the plain detector -- checking has_seed_model regardless of shape
+    // left the button disabled for a project that only has a seg model trained.
+    const hasModelForShape = shape === 'segment'
+        ? (modelStatus?.has_seg_seed_model || modelStatus?.has_seg_main_model)
+        : modelStatus?.has_seed_model;
+    const canStart   = hasModelForShape && selectedIds.size > 0 && !launching;
 
     return (
         <div className="aap-overlay" onClick={onClose}>
@@ -436,9 +481,25 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
                         <>
                             {/* Model status */}
                             <section className="aap-section">
-                                <p className="aap-section-title">Seed Model</p>
+                                <p className="aap-section-title">{shape === 'segment' ? 'Segmentation Model' : 'Seed Model'}</p>
                                 {modelStatus == null ? (
                                     <div className="aap-loading"><div className="aap-spinner" /><span>Checking…</span></div>
+                                ) : shape === 'segment' ? (
+                                    hasModelForShape ? (
+                                        <div className="aap-model-ok">
+                                            <span className="aap-model-dot aap-model-dot--green" />
+                                            <span>Segmentation model ready</span>
+                                            <span className="aap-model-path">
+                                                {modelStatus.seg_main_model_path || modelStatus.seg_seed_model_path}
+                                            </span>
+                                        </div>
+                                    ) : (
+                                        <div className="aap-model-missing">
+                                            <span className="aap-model-dot aap-model-dot--red" />
+                                            <span>No segmentation model found</span>
+                                            <p className="aap-model-hint">Train it first using <strong>Train Segmentation Model</strong>.</p>
+                                        </div>
+                                    )
                                 ) : modelStatus.has_seed_model ? (
                                     <div className="aap-model-ok">
                                         <span className="aap-model-dot aap-model-dot--green" />
@@ -508,6 +569,34 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
                                         <span className="aap-conf-val">{Math.round(conf * 100)}%</span>
                                     </div>
                                 </div>
+                                <div className="aap-conf-row">
+                                    <label className="aap-conf-label">
+                                        Annotation shape
+                                        <span className="aap-conf-hint">
+                                            {shape === 'segment'
+                                                ? "Uses the trained Segmentation model's actual predicted mask outline"
+                                                : 'Polyline gives editable corners — drag to hug rotated/angled shapes'}
+                                        </span>
+                                    </label>
+                                    <div className="aap-shape-toggle">
+                                        <button
+                                            type="button"
+                                            className={`aap-shape-btn ${shape === 'bbox' ? 'aap-shape-btn--active' : ''}`}
+                                            onClick={() => setShape('bbox')}
+                                        ><Square size={13} /> Box</button>
+                                        <button
+                                            type="button"
+                                            className={`aap-shape-btn ${shape === 'polygon' ? 'aap-shape-btn--active' : ''}`}
+                                            onClick={() => setShape('polygon')}
+                                        ><PenTool size={13} /> Polyline</button>
+                                        <button
+                                            type="button"
+                                            className={`aap-shape-btn ${shape === 'segment' ? 'aap-shape-btn--active' : ''}`}
+                                            onClick={() => setShape('segment')}
+                                            title="Requires a trained segmentation model (Train Segmentation Model)"
+                                        ><Scissors size={13} /> Segment</button>
+                                    </div>
+                                </div>
                             </section>
 
                             {/* Worker note */}
@@ -532,17 +621,32 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
                             <div className="aap-jobs-layout">
                                 {/* Job list */}
                                 <div className="aap-jobs-list">
+                                    {jobs.some(j => ['FAILURE','REVOKED','NO_WORKER'].includes(j.status)) && (
+                                        <button
+                                            onClick={clearFailedJobs}
+                                            style={{ width: '100%', marginBottom: 6, padding: '4px 8px', fontSize: 11, background: 'rgba(220,20,60,0.07)', border: '1px solid rgba(220,20,60,0.2)', borderRadius: 6, color: '#dc143c', cursor: 'pointer' }}
+                                        >Clear all failed</button>
+                                    )}
                                     {[...jobs].reverse().map((job, idx) => {
                                         const info = STATUS_LABEL[job.status] || { label: job.status, cls: 'aap-badge--pending' };
+                                        const isDone = ['FAILURE','REVOKED','NO_WORKER','SUCCESS'].includes(job.status);
                                         return (
                                             <div
                                                 key={job.id}
                                                 className={`aap-job-item ${activeJob?.id === job.id ? 'aap-job-item--active' : ''}`}
                                                 onClick={() => setActiveJobId(job.id)}
+                                                style={{ position: 'relative' }}
                                             >
                                                 <div className="aap-job-item-top">
                                                     <span className="aap-job-num">#{jobs.length - idx}</span>
                                                     <span className={`aap-job-badge ${info.cls}`}>{info.label}</span>
+                                                    {isDone && (
+                                                        <button
+                                                            onClick={(e) => { e.stopPropagation(); removeJob(job); }}
+                                                            title="Remove"
+                                                            style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: '#999', padding: '0 2px', lineHeight: 1 }}
+                                                        >✕</button>
+                                                    )}
                                                 </div>
                                                 <div className="aap-job-meta">{job.imageCount} img</div>
                                                 <div className="aap-job-time">{fmtTime(job.startedAt)}</div>
@@ -651,8 +755,8 @@ const AutoAnnotatePanel = ({ project, onClose, onAnnotationsUpdated }) => {
                         </button>
                     )}
                     {anyRunning && (
-                        <button className="aap-stop-btn" onClick={handleStop} title="Stop annotation">
-                            <Square size={14} /> Stop
+                        <button className="aap-stop-btn" onClick={handleForceStopAll} title="Stop all running and queued jobs, purge queue">
+                            <Square size={14} /> Force Stop All
                         </button>
                     )}
                 </div>

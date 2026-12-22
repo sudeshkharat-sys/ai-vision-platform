@@ -545,6 +545,117 @@
 
 .pl-modal-delete:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
 
+.pl-modal {
+    max-width: 480px;
+    text-align: left;
+    align-items: flex-start;
+}
+
+.pl-modal-title {
+    text-align: left;
+}
+
+.pl-modal-body {
+    text-align: left;
+    margin-bottom: 12px;
+}
+
+.pl-modal-flush-section {
+    width: 100%;
+    background: #f8f9ff;
+    border: 1px solid #dde3ff;
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 4px;
+}
+
+.pl-modal-option-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #1a1a1a;
+    margin-bottom: 6px;
+}
+
+.pl-modal-option-desc {
+    font-size: 13px;
+    color: #666;
+    line-height: 1.6;
+    margin: 0 0 10px;
+}
+
+.pl-modal-option-desc strong {
+    color: #1a1a1a;
+}
+
+.pl-modal-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #555;
+    cursor: pointer;
+    margin-bottom: 12px;
+}
+
+.pl-modal-checkbox input {
+    accent-color: #6366f1;
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+}
+
+.pl-modal-flush {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    width: 100%;
+    background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+    border: none;
+    border-radius: 9px;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: all 0.16s;
+    box-shadow: 0 3px 12px rgba(99, 102, 241, 0.3);
+    font-family: inherit;
+}
+
+.pl-modal-flush:hover:not(:disabled) {
+    background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+    box-shadow: 0 5px 18px rgba(99, 102, 241, 0.42);
+    transform: translateY(-1px);
+}
+
+.pl-modal-flush:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+
+.pl-modal-divider {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #bbb;
+    font-size: 12px;
+    margin: 14px 0;
+}
+
+.pl-modal-divider::before,
+.pl-modal-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: #e5e5e5;
+}
+
+.pl-modal-actions {
+    margin-top: 14px;
+}
+
 /* ════════════════════════════════════════════════════════════════
    PROJECT GRID
    ════════════════════════════════════════════════════════════════ */
@@ -598,7 +709,47 @@
     flex-shrink: 0;
 }
 
-/* ── Delete button (inside footer, shows on card hover) ─────────── */
+/* ── Copy + Delete buttons (inside footer, show on card hover) ──── */
+.pl-card-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.pl-card-copy-btn {
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    color: #999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: all 0.15s;
+    padding: 0;
+}
+
+.pl-card:hover .pl-card-copy-btn {
+    opacity: 1;
+}
+
+.pl-card-copy-btn:hover:not(:disabled) {
+    background: rgba(99, 102, 241, 0.1) !important;
+    border-color: rgba(99, 102, 241, 0.3) !important;
+    color: #6366f1 !important;
+    transform: scale(1.1);
+}
+
+.pl-card-copy-btn:disabled {
+    opacity: 0.5 !important;
+    cursor: default;
+}
+
 .pl-card-delete-btn {
     flex-shrink: 0;
     width: 28px;
@@ -990,4 +1141,58 @@
     .pl-create-form { flex-direction: column; }
 
     .pl-create-actions { width: 100%; justify-content: flex-end; }
+}
+
+/* ── Project type toggle (create form) ─────────────────────────── */
+.pl-type-toggle {
+    display: flex;
+    gap: 10px;
+}
+
+.pl-type-btn {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    align-items: flex-start;
+    text-align: left;
+    background: #fff;
+    border: 1.5px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #334155;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.pl-type-btn span {
+    font-size: 11px;
+    font-weight: 400;
+    color: #94a3b8;
+    line-height: 1.35;
+}
+
+.pl-type-btn.active {
+    border-color: #dc143c;
+    background: rgba(220, 20, 60, 0.04);
+    color: #dc143c;
+}
+
+.pl-type-btn.active span { color: #b91c1c; }
+
+/* ── OCR badge on project cards ────────────────────────────────── */
+.pl-card-type-badge {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #d97706;
+    background: rgba(217, 119, 6, 0.1);
+    border: 1px solid rgba(217, 119, 6, 0.3);
+    border-radius: 6px;
+    vertical-align: middle;
 }
